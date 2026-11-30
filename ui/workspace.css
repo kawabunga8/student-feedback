@@ -91,3 +91,5 @@ label,.d-label{font-size:12px;font-weight:650;margin-bottom:7px;color:var(--ink)
 @media(hover:none){.asg-arch{opacity:1}}
 .asg-foot{width:100%;margin-top:6px;font-size:12px;background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:9px 8px 3px;color:var(--mute);text-align:left;cursor:pointer}
 .asg-foot[hidden]{display:none}
+.hub-warning{margin:10px 0 14px;padding:10px 14px;border:1px solid #b4532a;border-radius:8px;background:#b4532a1a;color:#b4532a;font-size:14px;font-weight:600}
+.hub-warning[hidden]{display:none}

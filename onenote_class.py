@@ -82,7 +82,7 @@ def page_url(base, student, section, title):
     return urllib.parse.urlunsplit((sp.scheme, sp.netloc, sp.path, qs, ""))
 
 
-def resolved_identity(url):
+def resolved_identity(url, allow_blank_section=False):
     """Where OneNote actually opened, from the browser's own address once OneNote has rewritten it to ids:
     .../wd=target(<Student>/<Section>.one|<section id>/<Page>|<page id>/). Returns {student, section, page}, or None while the
     address still only holds what was asked for (no ids yet) or has another shape (e.g. Welcome.one|id/Page|id/ has no student).
@@ -98,9 +98,32 @@ def resolved_identity(url):
     for seg in segs:
         name, _, ident = seg.partition("|")
         parts.append((urllib.parse.unquote(name), ident))
-    if not parts[1][0].endswith(".one") or not parts[1][1] or not parts[2][1]:
+    if not parts[1][0].endswith(".one") or not parts[2][1] or (not parts[1][1] and not allow_blank_section):
         return None
-    return {"student": parts[0][0], "section": parts[1][0][:-4], "page": parts[2][0]}
+    out = {"student": parts[0][0], "section": parts[1][0][:-4], "page": parts[2][0]}
+    if not parts[1][1]:
+        out["blank_section"] = True          # OneNote left the section id empty (it does for some students); needs the tree to vouch
+    return out
+
+
+SELECTED_OWNER_JS = """() => { const L = [...document.querySelectorAll('[role=treeitem]')].map(e => e.getAttribute('aria-label') || '');
+  const i = L.findIndex(l => /,\\s*Section\\.\\s*Selected/i.test(l)); if (i < 0) return '';
+  for (let k = i - 1; k >= 0; k--) { const m = L[k].match(/^(.*?),\\s*Section Group\\b/); if (m) return m[1]; } return ''; }"""
+
+
+def identity_now(page):
+    """resolved_identity for the open page. When OneNote left the section id empty, the address alone only repeats what was
+    asked for, so the notebook tree must also show the selected section sitting under exactly this student's group."""
+    ident = resolved_identity(page.url, allow_blank_section=True)
+    if ident and ident.get("blank_section"):
+        try:
+            fr = _frame(page)
+            owner = fr.evaluate(SELECTED_OWNER_JS) if fr is not None else ""
+        except Exception:
+            owner = ""
+        if not same_name(owner, ident["student"]):
+            return None
+    return ident
 
 
 def same_name(a, b):
@@ -224,7 +247,7 @@ def open_section(page, base, student, section, signin):
         return "nosection" if group_at() is not None else None      # the student is there but has no such section: nothing to guess
     items().nth(si).click()
     def opened():
-        ident = resolved_identity(page.url)
+        ident = identity_now(page)
         return ident and same_name(ident["student"], student) and same_name(ident["section"], section)
     return _frame(page) if _until(page, opened, 20) else None
 
@@ -248,13 +271,13 @@ def list_pages(page, f, student, section):
     previous = None
     def settled():
         nonlocal previous
-        before = resolved_identity(page.url)
+        before = identity_now(page)
         if not identity_matches(before, student, section):
             previous = None
             return None
         frame = _frame(page)
         titles = [t for t in frame.evaluate(PAGE_TITLES_JS) if t] if frame is not None else []
-        after = resolved_identity(page.url)
+        after = identity_now(page)
         if before != after or not any(identity_matches(after, student, section, t) for t in titles):
             previous = None
             return None
@@ -267,7 +290,7 @@ def list_pages(page, f, student, section):
 
 def open_listed_page(page, title, wait, student, section):
     """Click once, then wait for the exact student/section/page before reading content."""
-    if not identity_matches(resolved_identity(page.url), student, section):
+    if not identity_matches(identity_now(page), student, section):
         return None
     items = _frame(page).locator("#PageList .pageListItem")
     n = items.count()
@@ -275,7 +298,7 @@ def open_listed_page(page, title, wait, student, section):
     if n == 0 or len(hit) != 1:
         return None
     items.nth(hit[0]).click()
-    if not _until(page, lambda: identity_matches(resolved_identity(page.url), student, section, title), min(wait, 20)):
+    if not _until(page, lambda: identity_matches(identity_now(page), student, section, title), min(wait, 20)):
         return None
     return O.read_loaded(page, page.url, {"section": section, "page": title, "student_hint": student}, lambda s: None, wait)
 
@@ -310,7 +333,7 @@ def run_class(req, emit, wait=14, signin_wait=240):
         """Only a page whose opened address names this student, this section and this title, and whose first line is that title."""
         ident = None
         for _ in range(10):                              # OneNote rewrites the address to the page it really opened
-            ident = resolved_identity(page.url)
+            ident = identity_now(page)
             if ident:
                 break
             page.wait_for_timeout(500)

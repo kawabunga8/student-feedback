@@ -252,6 +252,11 @@ def list_assignment_records():
     return sorted(out, key=lambda r: r["updated"], reverse=True)
 
 
+def _errtext(e):
+    """A ValueError here is a sentence written for the teacher; anything else keeps its type name for diagnosis."""
+    return str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
+
+
 def load_assignment_record(aid):
     if not ASG_ID.fullmatch(aid or ""):
         raise ValueError("bad assignment id")
@@ -343,6 +348,39 @@ def save_class_mapping(p):
 
 
 ASSESSMENT = Path.home() / "Desktop" / "Teaching" / "Assessment"   # Assessment/<year>/<quarter>/<course>/<assignment>/FirstName_LastName.txt
+# Folders holding videos the teacher downloaded (<root>/<student folder>/.../<file>). Played only inside this app's own page,
+# from this Mac, through /api/local-media; nothing is uploaded. Extra folders: STUDENT_FEEDBACK_MEDIA (":"-separated).
+MEDIA_ROOTS = [Path.home() / "Desktop" / "Teaching" / "Scales-1-videos"] + \
+              [Path(p).expanduser() for p in os.environ.get("STUDENT_FEEDBACK_MEDIA", "").split(":") if p.strip()]
+MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}  # .mov as mp4: browsers play H.264 that way
+
+
+def _squash(s):
+    return re.sub(r"\s+", " ", str(s)).strip().lower()
+
+
+def local_media_path(student_name, file_name):
+    """The downloaded copy of one student's video, or None. Only a plain file name under a student folder inside a media root."""
+    fn = str(file_name)
+    if not fn or fn != os.path.basename(fn) or fn.startswith(".") or Path(fn).suffix.lower() not in MEDIA_TYPES:
+        return None
+    want = _squash(student_name)
+    if not want:
+        return None
+    for root in MEDIA_ROOTS:
+        try:
+            rroot = root.resolve()
+            for sd in rroot.iterdir():
+                if sd.is_dir() and _squash(sd.name) == want:
+                    for p in sd.rglob(fn):
+                        rp = p.resolve()
+                        if rp.is_file() and rroot in rp.parents:
+                            return rp
+        except OSError:
+            continue
+    return None
+
+
 SESSION_INDEX = APP_DATA / "session-index.json"        # assignment id -> its folder under Assessment (bookkeeping only)
 SESSION_TEXT = ("student_id", "name", "orig", "grade", "work", "notes", "level", "feedback", "myschool_comment", "basis", "nosub")
 _FS_BAD = re.compile(r'[\x00-\x1f/\\:*?"<>|]')
@@ -652,8 +690,10 @@ def _evidence_view(d):
                 continue
             u = urllib.parse.urlsplit(str(i.get("url") or ""))
             url = u.geturl() if u.scheme == "https" and u.hostname and u.hostname.endswith(".sharepoint.com") and not u.username else ""
-            items.append({"name": str(i.get("name", ""))[:200], "kind": str(i.get("kind", "other"))[:12],
-                          "bytes": int(i.get("bytes") or 0), "url": url})
+            nm = str(i.get("name", ""))[:200]
+            items.append({"name": nm, "kind": str(i.get("kind", "other"))[:12],
+                          "bytes": int(i.get("bytes") or 0), "url": url,
+                          "local": str(i.get("kind", "")) == "video" and local_media_path((v or {}).get("name", ""), nm) is not None})
         out[str(sid)[:120]] = items
     return out
 
@@ -778,7 +818,7 @@ def _run_draft_job(queue, job):
         except RuntimeError as e:        # the engine answered with its own error (e.g. couldn't load the model): stop, keep the rest queued
             raise jobs.JobFailed(str(e))
         except Exception as e:           # a problem with this student only: record it and carry on
-            queue.item_finished(job, nxt["idx"], nxt["key"], "failed", error=f"{type(e).__name__}: {e}")
+            queue.item_finished(job, nxt["idx"], nxt["key"], "failed", error=_errtext(e))
 
 
 TEAMS_FOLDER = "@teams"      # pseudo-folder for Teams read jobs (kept under App Support, outside Assessment and git)
@@ -1622,6 +1662,93 @@ def enqueue_teams_batch_job(body):
         return QUEUE.enqueue('teams_batch_' + op, aid, rel, req, [{'key': e['student_id'], 'work_sha': ''} for e in entries])
 
 
+TEAMS_CHAT_RUNNER = lambda req, current, item, jid, queue: teams_batch_runner(req, current, item, jid, queue, script='teams_chat.py')
+CHAT_KINDS = ('marks', 'incomplete')   # "marks posted in MSM" / "assignment is not complete"
+
+
+def _chat_sha(text):
+    return hashlib.sha256(' '.join(str(text).split()).encode('utf-8')).hexdigest()
+
+
+def _run_teams_chat_job(queue, job):
+    """One Chrome session for the chat messages (teams_chat.py). Inspect only checks each chat can be opened to exactly that person; a
+    send needs that student to still be a reviewed student and the message to be the one previewed, at the moment of sending."""
+    aid = job['assignment']
+    req = queue.request_of(job)['request']
+    by = {s['student_id']: s for s in req['students']}
+    idx = {i['key']: i['idx'] for i in job['items']}
+    reported = set()
+    def current(sid):
+        if by[sid]['kind'] == 'marks':
+            teams_approved(aid, sid)     # "not complete" goes to students with no review; the class list was checked when the job was queued
+        if _chat_sha(by[sid]['message']) != by[sid]['message_sha']:
+            raise teams_post.PilotError('The message changed. Nothing was sent. Preview again.')
+        if queue.cancel_requested(job['id']):
+            raise teams_post.PilotError('The job was cancelled before sending. Nothing was sent.')
+    def item(it):
+        sid = it['student_id']
+        if sid in reported or sid not in idx:
+            return
+        reported.add(sid)
+        if it.get('error'):
+            return queue.item_finished(job, idx[sid], sid, 'failed', error=it['error'][:300])
+        out = {k: v for k, v in it.items() if k != 'student_id'}
+        out.update(student_id=sid, kind=by[sid]['kind'], target_name=by[sid]['target_name'], message_sha=by[sid]['message_sha'])
+        queue.item_finished(job, idx[sid], sid, 'done', result={'teams_chat': out})
+    final = TEAMS_CHAT_RUNNER(req, current, item, job['id'], queue)
+    why = final if isinstance(final, str) else ''
+    for sid, i in idx.items():
+        if sid not in reported:
+            queue.item_finished(job, i, sid, 'failed', error=_not_attempted(why, reported)[:300])
+
+
+def enqueue_teams_chat_job(body):
+    """op: inspect (opens each chat, types and sends nothing) or send. students: [{student_id, target_name, kind, message}].
+    kind is 'marks' (marks are posted in MySchool) or 'incomplete' (the assignment is not complete). A send needs the teacher's confirmation."""
+    if QUEUE is None:
+        raise ValueError('The job worker is not running.')
+    aid = str(body.get('assignment', '')); rec = load_assignment_record(aid); rel, _ = session_folder(aid, rec)
+    op = body.get('op')
+    if op not in ('inspect', 'send'):
+        raise ValueError('Choose preview or send.')
+    asked = [x for x in (body.get('students') or []) if isinstance(x, dict)][:60]
+    if not asked:
+        raise ValueError('Choose at least one student.')
+    entries, seen, roster_ids = [], set(), None
+    for x in asked:
+        sid = str(x.get('student_id', '')); name = str(x.get('target_name', '')).strip(); kind = str(x.get('kind', ''))
+        text = ' '.join(str(x.get('message', '')).split())
+        if sid in seen:
+            raise ValueError('A student is listed twice.')
+        seen.add(sid)
+        if kind not in CHAT_KINDS:
+            raise ValueError('Choose a message type for every student.')
+        if not name:
+            raise ValueError('Every student needs the name Teams shows.')
+        if not text or len(text) > 1500:
+            raise ValueError('Every message needs text, up to 1500 characters.')
+        try:
+            teams_approved(aid, sid)    # "marks posted" goes only to reviewed students
+        except ValueError:
+            if kind != 'incomplete':
+                raise
+            # "not complete" also goes to students who never submitted: they have no review, so they must be on this course's class list
+            if roster_ids is None:
+                roster_ids = {str(s['id']) for s in roster_for((rec.get('course') or {}).get('name', ''), str(rec.get('term', '')).replace('Q', ''))}
+            if sid not in roster_ids:
+                raise ValueError('Choose a reviewed student, or a student on this course\'s class list.') from None
+        entries.append({'student_id': sid, 'target_name': name, 'kind': kind, 'message': text, 'message_sha': _chat_sha(text)})
+    # A send needs only the teacher's confirmation of the exact students and messages (shown in the app). The browser run checks each
+    # chat's recipient right before typing and stops at the first problem; the separate "inspect" preview is optional.
+    if op == 'send' and body.get('confirm') is not True:
+        raise ValueError('Confirm the exact students and messages before sending.')
+    req = {'mode': op, 'students': entries}
+    with _save_lock:
+        if any(j['type'].startswith(('teams_post_', 'teams_batch_', 'teams_chat_')) and j['state'] in ('queued', 'running', 'waiting_for_sign_in') for j in QUEUE.list_for(aid)):
+            raise ValueError('A Teams job is already active for this assignment.')
+        return QUEUE.enqueue('teams_chat_' + op, aid, rel, req, [{'key': e['student_id'], 'work_sha': ''} for e in entries])
+
+
 def enqueue_teams_post_job(body):
     if QUEUE is None:
         raise ValueError('The job worker is not running.')
@@ -1771,6 +1898,18 @@ def enqueue_myschool_create_job(body):
             claim=aid+':'+prev['course_id']
             if claim in claims:
                 raise ValueError('Save was already requested for this course. Check MySchool and the previous receipt before any retry.')
+            # The same title in the same MySchool course, saved from ANOTHER assignment record, is almost certainly the same
+            # assignment created twice (for example one record that was filled from the wrong Teams assignment). Refuse it.
+            for other_claim, other_job in claims.items():
+                if other_claim.split(':')[0] == aid or other_claim.split(':')[-1] != prev['course_id']:
+                    continue
+                try:
+                    other_req = QUEUE.request_of(QUEUE.get(str(other_job)))['request']
+                except Exception:
+                    continue
+                if ' '.join(str(other_req.get('title', '')).lower().split()) == ' '.join(req['title'].lower().split()):
+                    raise ValueError('“' + req['title'] + '” was already saved to this MySchool course from another assignment record. '
+                                     'Check MySchool before saving again: a second Save would create a duplicate.')
         else:
             raise ValueError('Choose list, preview or save.')
         if any(j['type'].startswith('myschool_create_') and j['state'] in ('queued','running') for j in QUEUE.list_for(aid)):
@@ -1822,7 +1961,7 @@ def start_worker():
             if d == root or not d.is_relative_to(root):
                 raise ValueError("bad folder")
             return d
-        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job}, inside, _atomic_write_json, _read_json)
+        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job, 'teams_chat_inspect':_run_teams_chat_job, 'teams_chat_send':_run_teams_chat_job}, inside, _atomic_write_json, _read_json)
     QUEUE.start()
     return QUEUE
 
@@ -1861,7 +2000,7 @@ def enqueue_draft_job(body):
     return QUEUE.enqueue("draft", aid, rel, request, items)
 
 
-NOT_RESUMABLE = ("myschool_", "teams_post_", "teams_batch_", "teams_create")   # job types that write somewhere else: never re-run from the old request
+NOT_RESUMABLE = ("myschool_", "teams_post_", "teams_batch_", "teams_chat_", "teams_create")   # job types that write somewhere else: never re-run from the old request
 
 
 def _job_view(job):
@@ -2639,7 +2778,7 @@ $("#go").onclick = async () => {
   $("#status").textContent = (window.feedbackStopRequested ? "Drafting stopped after " + i + " students. Existing drafts remain available." : failed ? "Drafting: " + failed + " of " + cards.length + " failed (see the red messages)." : "Drafting finished. Edit the feedback, then mark it reviewed. Posting is a separate step.") + (skipped.length ? " Skipped " + skipped.length + " already returned in Teams." : "");
   $("#go").disabled = false; $("#dl").disabled = false; $("#dlteams").disabled = false;
 };
-</script><link rel="stylesheet" href="/ui/workspace.css"><script src="/ui/workspace.js"></script><script src="/ui/assignment.js"></script><script src="/ui/jobs.js"></script><script src="/ui/collect.js"></script><script src="/ui/attachments.js"></script><script src="/ui/myschool.js"></script><script src="/ui/teams_post.js"></script><script src="/ui/myschool_create.js"></script><script src="/ui/overview.js"></script><script src="/ui/patterns.js"></script><script src="/ui/vision.js"></script><script src="/ui/observe.js"></script></main></body></html>"""
+</script><link rel="stylesheet" href="/ui/workspace.css"><script src="/ui/workspace.js"></script><script src="/ui/assignment.js"></script><script src="/ui/jobs.js"></script><script src="/ui/collect.js"></script><script src="/ui/attachments.js"></script><script src="/ui/myschool.js"></script><script src="/ui/teams_post.js"></script><script src="/ui/messages.js"></script><script src="/ui/myschool_create.js"></script><script src="/ui/overview.js"></script><script src="/ui/patterns.js"></script><script src="/ui/vision.js"></script><script src="/ui/observe.js"></script></main></body></html>"""
 
 
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -2661,14 +2800,61 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_media(self, aid, sid, fname):
+        """Stream one downloaded video to this page, with Range support so the player can seek."""
+        try:
+            load_assignment_record(aid)
+            rec, d = _observation_folder(aid)
+            stu = (_read_json(d / "evidence.json", {}).get("students") or {}).get(sid) or {}
+            if not any(isinstance(i, dict) and i.get("name") == fname for i in (stu.get("items") or [])):
+                return self._send(404, {"error": "not found"})   # only files the saved evidence list names for this student
+            p = local_media_path(stu.get("name", ""), fname)
+            if p is None:
+                return self._send(404, {"error": "not found"})
+            size = p.stat().st_size
+            start, end = 0, size - 1
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1)); end = int(m.group(2)) if m.group(2) else size - 1
+                else:
+                    start = max(0, size - int(m.group(2)))
+                end = min(end, size - 1)
+                if start > end or start >= size:
+                    self.send_response(416); self.send_header("Content-Range", f"bytes */{size}"); self.send_header("Content-Length", "0"); self.end_headers(); return
+                self.send_response(206); self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Type", MEDIA_TYPES[p.suffix.lower()])
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(p, "rb") as f:
+                f.seek(start); left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk); left -= len(chunk)
+        except (ValueError, FileNotFoundError):
+            self._send(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the player closed the connection (seeking): normal
+
     def do_GET(self):
         if not self._host_ok():
             return
+        if self.path.startswith("/api/local-media?"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self._send_media(q.get("assignment", [""])[0], q.get("student", [""])[0], q.get("file", [""])[0])
         if self.path == "/":
             self._send(200, PAGE.encode(), "text/html")
-        elif self.path in ("/ui/workspace.css", "/ui/workspace.js", "/ui/assignment.js", "/ui/jobs.js", "/ui/collect.js", "/ui/attachments.js", "/ui/myschool.js", "/ui/teams_post.js", "/ui/myschool_create.js", "/ui/overview.js", "/ui/patterns.js", "/ui/vision.js", "/ui/observe.js"):
+        elif self.path in ("/ui/workspace.css", "/ui/workspace.js", "/ui/assignment.js", "/ui/jobs.js", "/ui/collect.js", "/ui/attachments.js", "/ui/myschool.js", "/ui/teams_post.js", "/ui/messages.js", "/ui/myschool_create.js", "/ui/overview.js", "/ui/patterns.js", "/ui/vision.js", "/ui/observe.js"):
             asset = HERE / self.path.lstrip("/")
             self._send(200, asset.read_bytes(), "text/css" if asset.suffix == ".css" else "text/javascript")
+        elif self.path == "/api/team-videos":
+            self._send(200, {"videos": team_draft.video_files()})
         elif self.path == "/api/courses":
             try:
                 cfg = course_data()
@@ -2726,7 +2912,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, FileNotFoundError):
                 self._send(200, {"error": "Job not found."})
             except Exception as e:
-                self._send(200, {"error": f"{type(e).__name__}: {e}"})
+                self._send(200, {"error": _errtext(e)})
         elif self.path.startswith("/api/evidence-listing?"):
             try:
                 aid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("assignment", [""])[0]
@@ -2749,8 +2935,6 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, FileNotFoundError):
                 self._send(200, {"error": "Assignment not found."})
             except OSError as e:
-        elif self.path == "/api/team-videos":
-            self._send(200, {"videos": team_draft.video_files()})
                 self._send(200, {"error": f"Can't read the saved session: {e.strerror or e}"})
         elif self.path == "/api/standards":
             docs = load_standards()
@@ -2817,7 +3001,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"error": "No student work found in that folder."})
                 return self._send(200, {"students": [{"name": a, "work": b, "feedback": c} for a, b, c in rows]})
             except Exception as e:
-                return self._send(200, {"error": f"{type(e).__name__}: {e}"})
+                return self._send(200, {"error": _errtext(e)})
         if self.path in ("/api/assignments", "/api/assignments/archive", "/api/class-map", "/api/session", "/api/session-move", "/api/observations", "/api/observation-claims", "/api/evidence-listing") or self.path.startswith("/api/jobs"):
             # Saving needs a JSON request from this app's own page: another website can't send one without the
             # browser asking first (a preflight this server never approves), and a stated Origin must be this app.
@@ -2830,6 +3014,11 @@ class Handler(BaseHTTPRequestHandler):
                 if n > (20_000_000 if self.path == "/api/session" or self.path.startswith("/api/jobs") else 500_000):
                     raise ValueError("too large")
                 body = json.loads(self.rfile.read(n))
+                if self.path == "/api/assignments/archive":
+                    try:
+                        return self._send(200, set_assignment_archived(str(body.get("id", "")), bool(body.get("archived"))))
+                    except (ValueError, FileNotFoundError):
+                        return self._send(200, {"error": "Assignment not found."})
                 if self.path == "/api/assignments":
                     try:
                         return self._send(200, {"assignment": save_assignment_record(body.get("assignment") or {}, body.get("baseVersion"))})
@@ -2838,7 +3027,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "conflict": True, "current": c.current})
                 if self.path.startswith("/api/jobs"):
                     if self.path == "/api/jobs":
-                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
+                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "teams_chat": enqueue_teams_chat_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
                         return self._send(200, {"job": _job_view(enqueue(body))})
                     _, _, _, jid, action = self.path.split("/")
                     if not JOB_ID.fullmatch(jid) or QUEUE is None:
@@ -2878,7 +3067,7 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 return self._send(200, {"error": "Not found: that assignment or job doesn't exist."})
             except Exception as e:
-                return self._send(200, {"error": f"{type(e).__name__}: {e}"})
+                return self._send(200, {"error": _errtext(e)})
         if self.path in ("/api/criteria-check", "/api/class-patterns"):
             try:
                 n = int(self.headers.get("Content-Length", 0))
@@ -2887,7 +3076,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n))
                 return self._send(200, criteria_check_for(body) if self.path == "/api/criteria-check" else class_patterns_for(body))
             except Exception as e:
-                return self._send(200, {"error": f"{type(e).__name__}: {e}"})
+                return self._send(200, {"error": _errtext(e)})
         if self.path not in ("/api/generate", "/api/team-draft"):
             return self._send(404, {"error": "not found"})
         p = {}
@@ -2901,7 +3090,7 @@ class Handler(BaseHTTPRequestHandler):
         except RuntimeError as e:  # the engine answered with its own error message (e.g. LM Studio couldn't load the model)
             self._send(200, {"error": str(e)})
         except Exception as e:  # surface any failure to the page
-            self._send(200, {"error": f"{type(e).__name__}: {e}"})
+            self._send(200, {"error": _errtext(e)})
 
     def log_message(self, *a):
         pass
@@ -2910,11 +3099,6 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     url = f"http://{HOST}:{PORT}"
     try:
-                if self.path == "/api/assignments/archive":
-                    try:
-                        return self._send(200, set_assignment_archived(str(body.get("id", "")), bool(body.get("archived"))))
-                    except (ValueError, FileNotFoundError):
-                        return self._send(200, {"error": "Assignment not found."})
         srv = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError:
         print(f"Student Feedback is already running at {url} - opening it in your browser.")

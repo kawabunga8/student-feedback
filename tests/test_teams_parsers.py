@@ -82,3 +82,13 @@ pl=T.apply_rubric_probe(vn, {"control_names": ["Open grading rubric guide"], "te
 check("  a loosely named control or a text mention is only reported, not treated as the marker", pl["rubric_present"] is False and "none was exactly" in pl["rubric_note"] and "Open grading rubric guide" in pl["rubric_note"], pl.get("rubric_note"))
 check("  nothing found, nothing invented; text detection is kept and labelled", "rubric_note" not in T.apply_rubric_probe(vn, {"control_names": [], "text_lines": []}) and T.apply_rubric_probe(vr, {})["rubric_found_by"] == "page text")
 print(f"\n{sum(ok)}/{len(ok)} passed"); sys.exit(0 if all(ok) else 1)
+
+# ---- the Edit assignment page (the source the reader uses first)
+ed = T.parse_edit_page({"title": " Task 2: Define & Ideate ", "instructions": "Instructions:\n\n\nDo it.\n\n\n\nThen this.", "due_date": "Thu, Dec 3, 2026",
+                        "due_time": "11:59 PM", "attachments": ["Deck.pdf"], "rubrics": ["ICT 9 · Task 2"], "assigned": "All current students"},
+                       "Edit assignment\nNo points\nCancel")
+check("edit page: title, due, instructions, points", ed["title"] == "Task 2: Define & Ideate" and ed["due"] == "Due Thu, Dec 3, 2026 11:59 PM" and
+      ed["instructions"] == "Instructions:\n\nDo it.\n\nThen this." and ed["points"] == "No points" and ed["found"] is True)
+check("edit page: attachment names and rubric present, not yet read", ed["reference_materials"] == ["Deck.pdf"] and ed["rubric_present"] is True and ed["rubric_read"] is False and ed["rubric_name"] == "ICT 9 · Task 2")
+ed0 = T.parse_edit_page({}, "")
+check("edit page: an empty read is not 'found' and invents nothing", ed0["found"] is False and ed0["title"] == "" and ed0["due"] == "" and ed0["rubric_present"] is False)

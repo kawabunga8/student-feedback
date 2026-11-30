@@ -213,6 +213,7 @@
     barStatus.title = record ? (record.history || []).slice(-6).map(h => 'v' + h.version + ' ' + when(h.at) + ': ' + h.kind +
       (h.kind === 'created' ? '' : ' (' + h.changed.join(', ') + ')')).join('\n') : '';
     saveBtn.disabled = !!record && !dirty();
+    document.dispatchEvent(new Event('sf-teams-state'));
   }
   async function refreshList() {
     let list = []; try { list = (await getJSON('/api/assignments')).assignments || []; } catch(e) {}
@@ -490,7 +491,7 @@
   const rubricStateOf = sv => !sv.rubric_present ? 'absent' : sv.rubric_read ? 'read' : 'present_unread';
   const rubricText = st => st === 'read' ? 'present and read from Teams (kept separate from the instructions).'
     : st === 'present_unread' ? 'present in Teams (View rubric), not read: its descriptors are not in the instructions and were not imported. Check it in Teams.'
-    : 'no rubric button was shown in Student view; check Teams if you expected one.';
+    : 'no rubric was shown on the assignment page in Teams; check Teams if you expected one.';
   function readOne(x, refresh = false) {
     return startTeams({op:'read', class:x.class_name, title:x.title}, res => {
       const sv = res.student_view, rc = res.roster_counts;
@@ -528,7 +529,14 @@
     // The assignment whose students are on the cards right now ('' while another one is opening or loading). The picker changes
     // first and the cards later, so background deliveries must compare against this, not against the picker.
     cardsOwner: () => (record && sess.loaded && !sess.busy && sess.aid === record.id) ? record.id : '',
+    // Is this saved assignment linked to its Teams assignment (class + title + ids)? Posting to Teams needs the saved link.
+    teamsState: () => { const ok = t => !!(t && t.className && t.title && t.source && t.source.class_id && t.source.assignment_id);
+      return !record ? 'none' : ok(record.teams) ? 'ok' : ok(teams) ? 'unsaved' : 'none'; },
+    teamsInfo: () => { const t = (record && record.teams) || teams || {}; return {className: t.className || '', title: t.title || ''}; },
+    openTeams: () => openTeams(''),
+    saveNow: () => save(),
     rubric: rubricRead,
+    designFromTeams: text => designFromTeams(text),
     useRubric: () => !!(rubricRead() && teams.useRubric),
     setUseRubric: v => { if(!rubricRead()) return; teams = {...teams, useRubric: !!v}; updateBar(); },
     setting: () => { const u = !!(rubricRead() && teams.useRubric); return {use: u, canon: u ? rubricCanon(teams.rubric) : ''}; }};
@@ -539,6 +547,30 @@
                              parsed.how === 'read' ? {source:parsed.source, statusCounts:parsed.counts, referenceMaterialsRead:false, rubricState:parsed.rubricState || 'absent', rubric:parsed.rubric || null} : {});
     if(!design.teamsClass && teams.className) { design.teamsClass = teams.className; refreshers.forEach(f => f()); }
     updateBar();
+  }
+  // Fill an EMPTY Design step from the Teams instructions: the opening paragraph becomes Purpose, the rest Directions. Teams' own
+  // "Where to submit" line becomes the submission page (the Design step writes that line itself, so it must not be kept twice), and
+  // Teams' "How you'll be assessed" block is left out (it is the rubric, kept separately). Nothing is invented; if a part is not
+  // there it stays empty. Setup then uses the composed student text, so Create in MySchool works straight away.
+  function designFromTeams(text) {
+    let t = String(text || '').replace(/\r/g, '').trim().replace(/^Instructions:?[ \t]*\n+/i, '');
+    const a = t.search(/^How you.ll be assessed/im); if(a >= 0) t = t.slice(0, a).trimEnd();
+    let tail = '';
+    const w = /^Where to submit:[ \t]*(.*)$/im.exec(t);
+    if(w) {
+      const m = /Class Notebook\s*→\s*([^→]+?)\s*→\s*(.+?)(?:\.\s+|\s+(?=Do all )|$)(.*)$/.exec(w[1].trim());     // the page ends at a full stop or before "Do all…"; what follows is the hand-in note
+      if(m) { design.submission.type = 'notebook'; design.submission.section = m[1].trim(); design.submission.page = m[2].trim(); tail = (m[3] || '').trim(); }
+      t = (t.slice(0, w.index) + t.slice(w.index + w[0].length)).replace(/\n{3,}/g, '\n\n').trim();
+    }
+    const paras = t.split(/\n{2,}/), first = paras[0] || '';
+    const lead = paras.length > 1 && !/^(\d+[.)]|Your tasks)/i.test(first.trim());
+    design.purpose = lead ? first.trim() : '';
+    design.directions = (lead ? paras.slice(1) : paras).join('\n\n').replace(/^\s*Your tasks:?\s*/i, '').trim();
+    if(tail && !design.submission.completion.includes(tail)) design.submission.completion = tail + ' ' + design.submission.completion;
+    if(!designHasContent(design)) return false;
+    setField('#rubric', composeRubric(studentInstructions(), lines(design.feedback.mustAddress))); mark('instructions', 'Design step (from Teams)');
+    refreshers.forEach(f => f()); changed();
+    return true;
   }
   function useTitle() { setField('#atitle', parsed.title); mark('title', sourceLabel()); noteTeams(); }
   function useInstructions(ask) {
@@ -658,9 +690,16 @@
       const cls0 = clsIn.value.trim(), m0 = mappedCourse(cls0), mv0 = m0 ? courseValueFor(m0) : '', cur0 = $('#course').value;
       const savedClass = (record && record.teams && record.teams.className) || '';
       const otherClass = !!record && ((mv0 !== '' && cur0 !== '' && mv0 !== cur0) || (!!savedClass && !!cls0 && savedClass !== cls0));
-      if(otherClass) {
-        if(!confirm('“' + (parsed.title || 'This assignment') + '” is from a different class (' + (cls0 || 'another Teams class') + ') than the open assignment. ' +
-          'Start a separate assignment for it? The open one and its students stay saved as they are, and the student list will switch to the new class.')) return;
+      // A different assignment in the SAME class is just as different: Task 2's details must never land on the open Task 3 record.
+      // It is the same assignment when the Teams assignment ids match; with no saved link, when the names match.
+      const savedId = (record && record.teams && record.teams.source && record.teams.source.assignment_id) || '', newId = (parsed.source && parsed.source.assignment_id) || '';
+      const nm = x => String(x || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const otherAssignment = !otherClass && !!record && (savedId && newId ? savedId !== newId : !!nm($('#atitle').value) && !!nm(parsed.title) && nm($('#atitle').value) !== nm(parsed.title));
+      if(otherClass || otherAssignment) {
+        const what = otherClass ? 'is from a different class (' + (cls0 || 'another Teams class') + ') than the open assignment.'
+                                : 'is a different Teams assignment from the open one (“' + ($('#atitle').value.trim() || record.title) + '”).';
+        if(!confirm('“' + (parsed.title || 'This assignment') + '” ' + what + ' Start a separate assignment for it? The open one stays saved as it is' +
+          (otherClass ? ', and the student list will switch to the new class.' : '. Cancel keeps the open assignment untouched and imports nothing.'))) return;
         await flushSession();
         newAssignment();
       }
@@ -671,6 +710,7 @@
     if(replacing.length && !confirm('Replace ' + replacing.join(' and ') + ' with what Teams shows?')) return;
     if(parsed.title) useTitle();
     if(parsed.instructions) useInstructions(false);
+    const filled = parsed.instructions && !designHasContent(design) ? designFromTeams(parsed.instructions) : false;     // an empty Design step is filled from Teams; one you already wrote is never touched
     const todo = [], cls = clsIn.value.trim(), m = mappedCourse(cls), mv = m ? courseValueFor(m) : '';
     if(mv !== '') { if($('#course').value !== mv) applyCourseValue(mv, 'Course Hub (saved match for this Teams class)'); }
     else todo.push(cls ? 'confirm the course match' : 'add the Teams class name, then confirm the course');
@@ -680,7 +720,7 @@
     else if(mv !== '' && g.length > 1) todo.push('choose the grade (this course has grades ' + g.join(', ') + ')');
     else if(mv !== '') todo.push('set the grade in Setup (Course Hub has none for this course)');
     render();
-    msg.textContent = 'Imported the ' + [parsed.title && 'name', parsed.instructions && 'instructions'].filter(Boolean).join(' and ') +
+    msg.textContent = 'Imported the ' + [parsed.title && 'name', parsed.instructions && 'instructions'].filter(Boolean).join(' and ') + (filled ? ' (Design step filled in from them)' : '') +
       (mv !== '' ? ' and the course' : '') + '. ' + (todo.length ? 'Still to do: ' + todo.join('; ') + '. ' : '') + 'Save the assignment when it looks right.';
   };
   function openTeams(field) {

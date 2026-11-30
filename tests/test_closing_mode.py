@@ -27,7 +27,7 @@ check("  the detailed end-of-term format has Strengths and Not yet shown, and no
 
 # 3 the deterministic level sentence loses its forward half
 lead_n, lead_c = fb.level_line("Developing"), fb.level_line("Developing", closing=True)
-check("3 the level sentence keeps its wording but drops 'To reach X'", "To reach" in lead_n and "To reach" not in lead_c and lead_c.startswith("This work is at the Developing level"), lead_c)
+check("3 the level sentence is one short sentence with no 'To reach X' or scale wording", lead_n == lead_c == "This work is at the Developing level." and fb.level_line("Extending+") == "This work is at the Extending+ level.", lead_n)
 
 # 4 the advice check, ignoring quoted student text
 check("4 advice wording is caught", {"next step", "try adding"} <= set(fb.forward_phrases("Your app works. The next step is to try adding a back button.")) and fb.forward_phrases("You should consider more screens.") != [])

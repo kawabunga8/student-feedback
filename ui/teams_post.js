@@ -171,7 +171,13 @@
         return {id:s.student_id,name:s.name,nameInput,state:'',error:'',existing:''};});
       title.textContent=rows.length===1?'Post to Teams — '+rows[0].name:'Post to Teams — '+rows.length+' students';
       if(!rows.length){message.textContent='No reviewed student to post. Review and save first.';draw();return;}
-      draw();readTeams();
+      draw();
+      const unnamed=rows.filter(r=>!r.nameInput.value.trim());
+      if(unnamed.length){   // the names come from the Course Hub class list the Setup page loads into memory
+        message.textContent='The class list isn’t loaded, so '+unnamed.length+' Teams name'+(unnamed.length===1?' is':'s are')+' empty. Usually Course Hub wasn’t running when this page loaded: start Course Hub, reload this page, and check Setup shows the class list. Or type each name as Teams shows it (Last, First), then click Read Teams again.';
+        return;
+      }
+      readTeams();
     }catch(e){message.textContent=e.message;}
   }
   window.postToTeams=postToTeams;window.postToAll=()=>postToTeams(null);

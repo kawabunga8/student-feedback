@@ -7,7 +7,7 @@
   main.querySelector('h1').remove(); main.querySelector('.sub').remove();
   main.prepend(header);
   const nav = make('nav', 'steps'); nav.setAttribute('aria-label', 'Assessment workflow'); header.after(nav);
-  const STEPS = [['design','Design assignment'], ['setup','Setup'], ['collect','Collect'], ['review','Draft & review'], ['delivery','Export & posting']];
+  const STEPS = [['design','Design assignment'], ['setup','Setup'], ['collect','Collect'], ['review','Draft & review'], ['delivery','Export & posting'], ['messages','Message students']];
   const panels = STEPS.map(([key, label], i) => {
     const section = make('section', 'workflow-panel'); section.id = 'step-' + key; section.dataset.panel = key;
     const h = make('h2', '', label); section.append(h); main.append(section);
@@ -66,6 +66,38 @@
   const linkKey = kind => 'posting-link:' + kind + ':' + (document.getElementById('atitle').value.trim() || 'default');
   const posting = make('div','card posting'); delivery.append(posting);
   posting.append(make('h3','','Post reviewed assessments'), make('p','hint','Choose Teams or MySchool below. Each action opens a preview and requires confirmation before writing. Completion is recorded separately for each destination; exports do not post anything.'));
+  // "Before you post": what Teams and MySchool posting need, checked up front with a button that fixes each one.
+  const ready = make('div','posting-ready'); ready.setAttribute('role','status'); posting.append(ready);
+  const hubWarn = make('p','hub-warning'); hubWarn.hidden = true; hubWarn.style.display = 'none';   // kept for older callers
+  let hubMsg = '', linkBlocked = true;
+  async function checkHub() {
+    let msg = '';
+    try {
+      try { await window.rosterReady; } catch(e) {}   // don't judge the class list before its first load finishes
+      const d = await (await fetch('/api/courses')).json();
+      if(d.error || d.source !== 'live') msg = 'Course Hub isn’t running or can’t be reached, so Teams student names can’t be filled in.';
+      else if(typeof ROSTER !== 'undefined' && !ROSTER.length) msg = 'Course Hub is running, but the class list isn’t loaded in this page.';
+    } catch(e) { msg = 'Couldn’t reach Course Hub.'; }
+    hubMsg = msg; drawReady();
+  }
+  function drawReady() {
+    const fa = window.feedbackAssignment, st = fa && fa.teamsState ? fa.teamsState() : 'none', info = fa && fa.teamsInfo ? fa.teamsInfo() : {};
+    const item = (ok, text, btn) => { const r = make('div','',''); r.style.cssText = 'display:flex;gap:10px;align-items:center;margin:4px 0;flex-wrap:wrap';
+      r.append(make('span','',(ok ? '✓ ' : '⚠ ') + text)); if(btn) r.append(btn); return r; };
+    const linkBtn = (label, fn) => { const b = make('button','',label); b.type = 'button'; b.onclick = fn; return b; };
+    const rows = [];
+    rows.push(st === 'ok' ? item(true, 'Linked to Teams: ' + info.className + ' → ' + info.title)
+      : st === 'unsaved' ? item(false, 'Linked to Teams, but not saved yet. Save the assignment so posting can use the link.', linkBtn('Save assignment', async () => { await fa.saveNow(); drawReady(); }))
+      : item(false, 'This assignment isn’t linked to its Teams assignment, so Teams posting can’t start.', linkBtn('Link to Teams assignment…', () => fa && fa.openTeams && fa.openTeams())));
+    const classOk = !hubMsg && typeof ROSTER !== 'undefined' && ROSTER.length;
+    rows.push(classOk ? item(true, 'Class list loaded (' + ROSTER.length + ' students): Teams names fill in by themselves.')
+      : item(false, (hubMsg || 'The class list isn’t loaded.') + ' Start Course Hub, then reload; your work is saved first.', linkBtn('Save and reload this page', async () => { try { await window.feedbackAssignment?.saveForPosting?.(); } catch(e) {} location.reload(); })));
+    ready.replaceChildren(make('strong','','Before you post'), ...rows);
+    ready.style.cssText = 'border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0';
+    const was = linkBlocked; linkBlocked = st !== 'ok';
+    try { bPostTeams.title = linkBlocked ? 'Link this assignment to its Teams assignment first (see “Before you post”).' : ''; if(was !== linkBlocked) { tableSig = ''; renderPostTable(); } } catch(e) {}
+  }
+  window.checkHub = checkHub; document.addEventListener('sf-teams-state', drawReady); checkHub();
   const postSummary = make('p','posting-summary'); postSummary.setAttribute('role','status'); posting.append(postSummary);
   const postActions = make('div','posting-actions'); posting.append(postActions);
   const bPostTeams = make('button','primary','Preview Teams batch…'); bPostTeams.type = 'button'; bPostTeams.onclick = () => { if(window.postToAll) window.postToAll(); };
@@ -188,13 +220,13 @@
     const done = count(data, d => d.t[1] === 'good'), returned = count(data, d => d.t[1] === 'soft'), ready = count(data, d => d.t[1] === 'ready'), waiting = count(data, d => d.t[1] === 'muted'), changed = count(data, d => d.t[1] === 'warn');
     postSummary.textContent = n ? 'Teams: ' + done + ' of ' + n + ' posts recorded · ' + ready + ' ready for preview' + (returned ? ' · '+returned+' Returned (feedback not verified here)' : '') + (waiting ? ' · ' + waiting + ' not reviewed' : '') + (changed ? ' · ' + changed + ' changed since posting' : '') +
       (showMs ? ' · MySchool: ' + count(data, d => d.m[1] === 'good') + ' of ' + n + ' saves recorded' : '') : 'No students yet. Load work or add the class list first.';
-    bPostTeams.disabled = !ready && !changed; bPostMs.disabled = !showMs;
+    bPostTeams.disabled = (!ready && !changed) || linkBlocked; bPostMs.disabled = !showMs;
     const th = (t) => { const e = make('th','',t); e.scope = 'col'; return e; };
     const head = make('tr'); head.append(th('Student'), th('Level'), th('Teams')); if(showMs) head.append(th('MySchool')); head.append(th(''));
     const chip = ([t, k]) => { const td = make('td'); td.append(make('span','chip ' + k, t)); return td; };
     const body = data.map(d => { const tr = make('tr'); tr.append(make('td','', d.name), make('td','posting-lvl', d.level ? d.level + (levelCode(d.level) ? ' (' + levelCode(d.level) + ')' : '') : '—'), chip(d.t)); if(showMs) tr.append(chip(d.m));
       const act = make('td','posting-act');   // post just this student (the same engine as Post to all)
-      if(d.id && (d.t[1] === 'ready' || d.t[1] === 'warn')) { const b = make('button','','Post'); b.type = 'button'; b.title = 'Post only this student to Teams'; b.onclick = () => { if(window.postToTeams) window.postToTeams([d.id]); }; act.append(b); }
+      if(d.id && (d.t[1] === 'ready' || d.t[1] === 'warn')) { const b = make('button','','Post'); b.type = 'button'; b.title = linkBlocked ? 'Link this assignment to its Teams assignment first.' : 'Post only this student to Teams'; b.disabled = linkBlocked; b.onclick = () => { if(window.postToTeams) window.postToTeams([d.id]); }; act.append(b); }
       if(d.id && showMs && (d.m[1] === 'ready' || d.m[1] === 'warn') && d.m[0] !== 'Needs a level') { const b2 = make('button','','MySchool'); b2.type = 'button'; b2.title = 'Save only this student to MySchool'; b2.onclick = () => { if(window.postToMySchool) window.postToMySchool([d.id]); }; act.append(b2); }
       tr.append(act); return tr; });
     postTable.replaceChildren(make('thead','')); postTable.firstChild.append(head); const tb = make('tbody',''); tb.append(...body); postTable.append(tb);
@@ -207,7 +239,7 @@
   const status = document.getElementById('status'); status.setAttribute('role','status'); main.append(status);
   // Remove the original action container after relocating its controls.
   [...main.children].filter(e => e.classList.contains('bar')).forEach(e => e.remove());
-  function select(i) { panels.forEach((p,n) => p.hidden = n !== i); [...nav.children].forEach((b,n) => { b.classList.toggle('active',n===i); b.setAttribute('aria-current',n===i?'step':'false'); }); }
+  function select(i) { if(STEPS[i][0] === 'delivery' && window.checkHub) window.checkHub(); panels.forEach((p,n) => p.hidden = n !== i); [...nav.children].forEach((b,n) => { b.classList.toggle('active',n===i); b.setAttribute('aria-current',n===i?'step':'false'); }); }
   const cards = () => [...document.querySelectorAll('.student')];
   const approvals = new WeakMap();
   function payload(c) {
@@ -273,7 +305,47 @@
           if(cards().some(other => other !== c && other.dataset.rid === c.dataset.rid)) { note.textContent = 'Resolve duplicate student cards before review.'; return; }
           approvals.set(c,{bound:JSON.stringify(p),reviewed_at:new Date().toISOString()}); refresh();
         };
-        box.append(label,approve,note); c.append(box);
+        // Per-student fixes. Redraft writes this one student's feedback again from their work; Reset puts the card back to
+        // "collected, nothing decided": draft, MySchool comment, no-submission note, level and review mark are cleared. The work
+        // text and the student match stay. Neither touches Teams or MySchool: anything already posted stays posted.
+        const redraft = make('button','','Redraft'); redraft.type = 'button'; redraft.title = 'Write this student\'s feedback again from their work';
+        const reset = make('button','','Reset student'); reset.type = 'button'; reset.title = 'Clear this student\'s draft, comment, level and review mark (the work stays)';
+        const who = () => c.querySelector('.name').value.trim() || 'this student';
+        redraft.onclick = async () => {
+          const work = c.querySelector('.work').value;
+          if(!work.trim()) { note.textContent = 'There is no work to draft from.'; return; }
+          const rubric = document.getElementById('rubric').value.trim(), stds = [...document.querySelectorAll('.std:checked')].map(e => e.value);
+          if(!rubric && !stds.length) { note.textContent = 'Add an assignment description or tick a learning standard first.'; return; }
+          if(c.querySelector('.out:not(.err)') && !confirm('Replace ' + who() + '\'s draft with a new one? Edits you made to the current draft are lost.')) return;
+          redraft.disabled = reset.disabled = true; note.textContent = 'Writing…';
+          try {
+            const r = await fetch('/api/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+              model:document.getElementById('model').value, rubric, doc:document.getElementById('doc').value, standards:stds,
+              grade:c.querySelector('.sgrade').value || document.getElementById('grade').value,
+              term:document.getElementById('quarter').value ? SCHOOL_YEAR + ' ' + document.getElementById('quarter').value : '',
+              length:document.getElementById('length').value, title:document.getElementById('atitle').value, label:who(),
+              work, notes:c.querySelector('.notes').value, level:c.querySelector('.level').value,
+              assignment:(document.querySelector('#asg-pick')||{}).value||'',
+              use_rubric:!!(document.querySelector('#use-rubric')&&document.querySelector('#use-rubric').checked)})});
+            const d = await r.json();
+            if(d.error) throw new Error(d.error);
+            approvals.delete(c);                                   // a new draft has not been read: the review mark goes
+            c.querySelector('.myschool-comment').value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;   // the comment follows the new draft
+            if(window.insertDraft) window.insertDraft(c, d.feedback, basisNow());
+            note.textContent = 'Redrafted. Read it, then mark it reviewed.';
+          } catch(err) { note.textContent = 'Could not redraft: ' + err.message; }
+          redraft.disabled = reset.disabled = false; refresh();
+        };
+        reset.onclick = () => {
+          if(!confirm('Reset ' + who() + '? This clears their draft, MySchool comment, no-submission note, level and review mark. Their work stays. Anything already posted to Teams or MySchool stays posted.')) return;
+          approvals.delete(c);
+          c.querySelector('.result').replaceChildren();
+          c.querySelector('.myschool-comment').value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;
+          const nosub = c.querySelector('.nosub'); if(nosub) nosub.value = '';
+          const lvl = c.querySelector('.level'); lvl.value = ''; lvl.dispatchEvent(new Event('change', {bubbles:true}));
+          note.textContent = 'Reset. Use Redraft or Generate feedback to write a new draft.'; refresh();
+        };
+        box.append(label,approve,redraft,reset,note); c.append(box);
       }
       syncMsComment(c);
       const a = approvals.get(c), ok = valid(c);
