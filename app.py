@@ -864,6 +864,17 @@ def draft_result(p):
     return {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], "")}
 
 
+def level_check(p):
+    """For each {key, work}: the highest level the page's answered spaces support under SIGNAL_LEVEL, so the page can warn about a
+    level set earlier (an older draft, a hand edit). "max" is "" when the page can't be judged; "some" answered caps at Emerging."""
+    out = {}
+    for s in (p.get("students") or [])[:100]:
+        sig = submission_signal(s.get("work", ""), p.get("rubric", ""), p.get("worksheet", ""))
+        top = "Emerging" if sig["state"] == "some" else SIGNAL_LEVEL.get(sig["state"], "")
+        out[str(s.get("key", ""))] = {"max": top, "state": sig["state"], "answered": sig["answered"], "prompts": sig["prompts"]}
+    return {"results": out}
+
+
 def draft_for(p):
     """One draft of feedback, from the same request the page sends to /api/generate. Used by that route and by the
     background drafting job, so both write feedback the same way."""
@@ -3354,6 +3365,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("too large")
                 body = json.loads(self.rfile.read(n))
                 return self._send(200, criteria_check_for(body) if self.path == "/api/criteria-check" else class_patterns_for(body))
+            except Exception as e:
+                return self._send(200, {"error": _errtext(e)})
+        if self.path == "/api/level-check":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                if n > 4_000_000:
+                    raise ValueError("too large")
+                return self._send(200, level_check(json.loads(self.rfile.read(n))))
             except Exception as e:
                 return self._send(200, {"error": _errtext(e)})
         if self.path == "/api/worksheet-read":

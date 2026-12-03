@@ -287,7 +287,35 @@
     if(box.value !== c.dataset.msLast) { c.dataset.msAuto = '0'; return; }          // edited since the app last set it
     if(box.value !== fb) { box.value = fb; c.dataset.msLast = fb; }
   }
+  // Level check: a level set earlier (an older draft, a hand edit) can be higher than the page's answered spaces support. The
+  // server counts (level_check in app.py); the card says so, and reviewing it asks first. Only too-high levels are flagged.
+  const RANK = {'Emerging':1, 'Developing':3, 'Proficient':5, 'Proficient+':6, 'Extending':7};
+  const rank = v => RANK[v] || (RANK[String(v).replace(/\+$/, '')] || 0) + (/\+$/.test(v) ? 1 : 0);
+  const checks = new WeakMap();   // card -> {sig, result}
+  let checking = null;
+  const checkSig = c => [c.querySelector('.work').value, document.getElementById('rubric').value, document.getElementById('worksheet')?.value || ''].join('\u0000');
+  function checkLevels() {
+    if(checking) return checking.then(checkLevels);
+    const todo = cards().filter(c => c.querySelector('.work').value.trim() && c.querySelector('.level').value && checks.get(c)?.sig !== checkSig(c)).slice(0, 40);
+    if(!todo.length) return Promise.resolve();
+    const sigs = todo.map(checkSig);
+    checking = fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+        rubric:document.getElementById('rubric').value, worksheet:document.getElementById('worksheet')?.value || '',
+        students:todo.map((c, i) => ({key:String(i), work:c.querySelector('.work').value}))})})
+      .then(r => r.json()).then(d => { if(d.results) todo.forEach((c, i) => checks.set(c, {sig:sigs[i], result:d.results[String(i)]})); })
+      .catch(() => {}).finally(() => { checking = null; });
+    return checking;
+  }
+  function levelWarning(c) {
+    const k = checks.get(c), level = c.querySelector('.level').value;
+    if(!k || k.sig !== checkSig(c) || !k.result?.max || !level || rank(level) <= rank(k.result.max)) return '';
+    const r = k.result;
+    const found = r.state === 'none' ? 'the page has no answers' : r.prompts ? r.answered + ' of ' + r.prompts + ' answer spaces are filled' : 'little of the page is answered';
+    const rule = r.state === 'some' ? 'your rules suggest no level' : r.state === 'substantial' ? '' : 'your rules go up to ' + r.max;
+    return 'Check the level: ' + level + ', but ' + found + (rule ? ' (' + rule + ')' : '') + '. Table answers may not be counted.';
+  }
   function refresh() {
+    checkLevels();
     cards().forEach(c => {
       flagOutdated(c);
       if(!c.querySelector('.review-controls')) {
@@ -298,12 +326,16 @@
         comment.addEventListener('input', () => { if(comment.value !== c.dataset.msLast) c.dataset.msAuto = '0'; });
         const approve = make('button','review-toggle','Mark reviewed'); approve.type = 'button';
         const note = make('span','review-state');
-        approve.onclick = () => {
+        const warning = make('p','level-warn warn'); warning.setAttribute('role','status'); box.append(warning);
+        approve.onclick = async () => {
           if(valid(c)) { approvals.delete(c); note.textContent = ''; refresh(); return; }   // already reviewed: this click un-reviews
           const p = payload(c);
           if(!p.student_id || !p.feedback.trim() || !(p.work.trim() || p.nosub.trim())) { note.textContent = 'Match a Course Hub student and draft feedback first.'; return; }   // a level is optional (feedback only); MySchool posting asks for one
           if(cards().some(other => other !== c && other.dataset.rid === c.dataset.rid)) { note.textContent = 'Resolve duplicate student cards before review.'; return; }
-          approvals.set(c,{bound:JSON.stringify(p),reviewed_at:new Date().toISOString()}); refresh();
+          await checkLevels();
+          const high = levelWarning(c);
+          if(high && !confirm(high + '\n\nMark reviewed with this level anyway?')) { refresh(); return; }
+          approvals.set(c,{bound:JSON.stringify(payload(c)),reviewed_at:new Date().toISOString()}); refresh();
         };
         // Per-student fixes. Redraft writes this one student's feedback again from their work; Reset puts the card back to
         // "collected, nothing decided": draft, MySchool comment, no-submission note, level and review mark are cleared. The work
@@ -349,6 +381,7 @@
         box.append(label,approve,redraft,reset,note); c.append(box);
       }
       syncMsComment(c);
+      const lw = c.querySelector('.level-warn'), high = levelWarning(c); if(lw.textContent !== high) lw.textContent = high; lw.hidden = !high;
       const a = approvals.get(c), ok = valid(c);
       c.querySelector('.review-toggle').textContent = ok ? 'Unreview' : 'Mark reviewed';
       if(a) c.querySelector('.review-state').textContent = ok ? 'Reviewed · edits require review again' : 'Changed · review again';
@@ -386,10 +419,12 @@
   const hasRealWork = c => { const w = c.querySelector('.work').value; return !!w.trim() && !blankTemplate(w); };
   const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(hasRealWork(c) || p.nosub.trim()) && !valid(c) &&
     !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid); };
-  markAll.onclick = () => {
-    const todo = cards().filter(reviewable);
-    if(!todo.length) { markAll.title = 'Nothing left to review'; return; }
-    if(!confirm('Mark ' + todo.length + ' draft' + (todo.length === 1 ? '' : 's') + ' as reviewed? Only do this once you have read them.')) return;
+  markAll.onclick = async () => {
+    await checkLevels();
+    const all = cards().filter(reviewable), todo = all.filter(c => !levelWarning(c)), held = all.length - todo.length;
+    const heldNote = held ? held + (held === 1 ? ' card has a level' : ' cards have levels') + ' higher than the page supports: check ' + (held === 1 ? 'it' : 'them') + ' one by one.' : '';
+    if(!todo.length) { markAll.title = heldNote || 'Nothing left to review'; if(heldNote) alert(heldNote); return; }
+    if(!confirm('Mark ' + todo.length + ' draft' + (todo.length === 1 ? '' : 's') + ' as reviewed? Only do this once you have read them.' + (heldNote ? '\n\n' + heldNote : ''))) return;
     const at = new Date().toISOString(); todo.forEach(c => approvals.set(c, {bound:JSON.stringify(payload(c)), reviewed_at:at})); refresh();
   };
   // One step for students who handed in nothing: a recorded 'no submission' note (sources checked, date), the level and comment you choose, then marked reviewed. Work stays empty: it is evidence, not feedback.

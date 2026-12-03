@@ -48,6 +48,11 @@ Checked in a browser with synthetic students: only reviewed students listed, cop
 progress, an edit after posting marked as changed and unticked, re-review and re-tick, a non-Teams address
 refused, the MySchool link opened, and ticks in the snapshot.
 
+## Level warning (2026-12-02)
+
+A card whose level is higher than its answered spaces support (`POST /api/level-check`) says so. "Mark reviewed" asks first and
+"Mark all reviewed" leaves it out. Reviews already made are not changed.
+
 ## Saved assignments, Design step, Choose from Teams (2026-10-31)
 
 Importing from Teams states a hand-in place only when Teams gives a Class Notebook "Where to submit" line. Otherwise "Students submit" is
