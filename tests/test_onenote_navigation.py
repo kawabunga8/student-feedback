@@ -59,14 +59,14 @@ class _Fr:
     def evaluate(self, js): return self.owner
 class _P:
     def __init__(self, u, owner): self.url = u; self._o = owner
-blank = url('Kristen Chung', 'Task 1').replace('section-id', '')
+blank = url('Casey Example', 'Task 1').replace('section-id', '')
 with patch.object(C, '_frame', lambda p: _Fr(p._o)):
-    ok1 = C.identity_now(_P(blank, 'Kristen Chung'))
-    bad = C.identity_now(_P(blank, 'Lucas Sun'))
+    ok1 = C.identity_now(_P(blank, 'Casey Example'))
+    bad = C.identity_now(_P(blank, 'Drew Example'))
     none = C.identity_now(_P(blank, ''))
-    full = C.identity_now(_P(url('Kristen Chung', 'Task 1'), 'Lucas Sun'))
+    full = C.identity_now(_P(url('Casey Example', 'Task 1'), 'Drew Example'))
 assert C.resolved_identity(blank) is None, 'the plain resolver still refuses a blank section id'
-assert ok1 and ok1['student'] == 'Kristen Chung', ok1
+assert ok1 and ok1['student'] == 'Casey Example', ok1
 assert bad is None and none is None, (bad, none)
-assert full and full['student'] == 'Kristen Chung', full
+assert full and full['student'] == 'Casey Example', full
 print('PASS 4 blank-section checks: accepted only when the tree shows the same student; the plain resolver still refuses')

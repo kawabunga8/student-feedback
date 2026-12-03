@@ -6,7 +6,7 @@ and lock as the Teams/SharePoint readers). Nothing is renamed, moved, deleted or
 are skipped, so it can be re-run. Output: <dest>/<student>/<path below student>.
 
   ~/.venvs/student-feedback-tools/bin/python tools/download_scales.py --site https://rcschool.sharepoint.com/sites/<site> \
-      --entries <entries.json> --assignment "Scales 1" --dest ~/Desktop/Teaching/Scales-1-videos [--only "Shawn Dy"] [--limit N]
+      --entries <entries.json> --assignment "Scales 1" --dest ~/Desktop/Teaching/Scales-1-videos [--only "Alex Example"] [--limit N]
 """
 import argparse, json, os, re, sys, time, urllib.parse
 from pathlib import Path
