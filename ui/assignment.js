@@ -104,6 +104,7 @@
     const parts = splitRubric($('#rubric').value);
     return {id:record ? record.id : undefined, title:$('#atitle').value.trim(), course:courseKey($('#course').value),
       grade:$('#grade').value, term:$('#quarter').value, instructions:parts.instructions, focus:parts.focus,
+      worksheet:$('#worksheet').value.trim() || undefined,
       standards:tickedStandards(), length:$('#length').value, teams, design, sources};
   }
   const core = () => { const r = currentRecord(); delete r.id; delete r.sources; return JSON.stringify(r); };
@@ -276,6 +277,7 @@
     const notes = [];
     setField('#atitle', rec.title || '');
     setField('#rubric', composeRubric(rec.instructions, rec.focus));
+    setField('#worksheet', rec.worksheet || '');
     if(rec.length) setField('#length', rec.length);
     if(rec.term && [...$('#quarter').options].some(o => o.value === rec.term)) setField('#quarter', rec.term);
     const v = courseValueFor(rec.course);
@@ -295,7 +297,7 @@
     TEAMS = null; applyTeams();
     record = null; design = emptyDesign(); sources = {}; teams = null; savedCore = null;
     Object.assign(sess, {aid:'', version:null, path:'', sig:'', hold:false, loaded:false, err:''}); sessNote.replaceChildren(); clearCards();
-    setField('#atitle', ''); setField('#rubric', ''); setStandards([]);
+    setField('#atitle', ''); setField('#rubric', ''); setField('#worksheet', ''); setStandards([]);
     keep.set('last-assignment', ''); pick.value = '';
     renderDesign(); renderSources(); setNote('New assignment. Course, grade and term are kept from before: change them if needed.'); updateBar();
   }

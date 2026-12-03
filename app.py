@@ -4,6 +4,7 @@ Opens http://127.0.0.1:8765 - served only on this laptop, talks only to a local 
 import base64
 import csv
 import difflib
+import worksheet as ws_text
 import html
 import io
 import json
@@ -221,7 +222,7 @@ except OSError:
 ASSIGNMENTS_DIR = APP_DATA / "assignments"
 CLASS_MAP = APP_DATA / "class-map.json"
 ASG_ID = re.compile(r"asg-[a-z0-9-]{6,48}")
-RECORD_KEYS = ("id", "title", "course", "grade", "term", "teams", "instructions", "focus", "standards", "length", "design", "sources")
+RECORD_KEYS = ("id", "title", "course", "grade", "term", "teams", "instructions", "worksheet", "focus", "standards", "length", "design", "sources")
 
 
 def _atomic_write_json(path, data):
@@ -304,7 +305,7 @@ def _save_assignment_record(rec, base_version):
     changed = [k for k in RECORD_KEYS if k not in ("id", "sources") and not same(k)] if old else ["created"]
     if old and not changed:
         return old
-    content = bool(old) and (any(k in changed for k in ("instructions", "focus", "standards")) or _criteria_of(old) != _criteria_of(rec))
+    content = bool(old) and (any(k in changed for k in ("instructions", "worksheet", "focus", "standards")) or _criteria_of(old) != _criteria_of(rec))
     kind = "created" if not old else "content" if content else "title" if changed == ["title"] else "details"
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     version = (old or {}).get("version", 0) + 1
@@ -745,9 +746,12 @@ def answer_slots(work, questions=False):
     return [tuple(s) if questions else tuple(s[:2]) for s in slots]
 
 
-def work_for_model(work):
+def work_for_model(work, worksheet=""):
     """On a worksheet page, only what the student typed (with the question each answer belongs to), so printed text
     can't be praised as theirs. Any other page is returned unchanged."""
+    found = ws_text.read(worksheet, work)
+    if found and (found["spaces"] or found["extra"]):
+        return ws_text.for_model(found)
     slots = answer_slots(work, questions=True)
     if len(slots) < 2:
         return work
@@ -777,7 +781,7 @@ def slot_signal(slots):
             "added_words": sum(len(t.split()) for _, t in answered), "overlap": 0.0}
 
 
-def submission_signal(work, instructions):
+def submission_signal(work, instructions, worksheet=""):
     """Compare a student's page with the assignment's instructions. Returns
     {"state": "unknown"|"none"|"some"|"most"|"all"|"complete"|"substantial", "prompts", "answered", "added_words", "overlap"}.
     "none": the page is the instructions (plus at most a few words). "most": more than half of the prompts have an answer.
@@ -787,6 +791,12 @@ def submission_signal(work, instructions):
     ins_norm = [(n, ln) for ln in ins_lines for n in [_sig_norm(ln)] if len(n) >= 6]
     out = {"state": "unknown", "prompts": 0, "answered": 0, "added_words": 0, "overlap": 0.0}
     raw = str(work or "")
+    found = ws_text.read(worksheet, raw) if raw.strip() else None
+    if found and found["spaces"]:                          # the pasted blank worksheet settles what the student typed
+        sig = slot_signal([("my answer" if s["choice"] else "your answer", s["answer"]) for s in found["spaces"]])
+        if sig["state"] == "none" and found["extra"]:
+            sig["state"] = "some"                          # typed only in a table or elsewhere: not blank
+        return sig
     slots = answer_slots(raw)
     if len(slots) >= 2:
         return slot_signal(slots)
@@ -847,7 +857,7 @@ SIGNAL_LEVEL = {"none": "Emerging", "most": "Developing", "all": "Proficient", "
 def draft_result(p):
     """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}. A page that is
     only the instructions gets the 'incomplete' comment without asking the model; the level is a default the teacher can change."""
-    sig = submission_signal(p.get("work", ""), p.get("rubric", ""))
+    sig = submission_signal(p.get("work", ""), p.get("rubric", ""), p.get("worksheet", ""))
     task = (p.get("title") or p.get("assignment") or "").strip() or "assignment"
     if sig["state"] == "none" and str(p.get("work", "")).strip():
         return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"]}
@@ -867,7 +877,7 @@ def draft_for(p):
     if not rubric:
         raise ValueError("Add an assignment description or choose learning standards.")
     assessment = rubric_for(p) if p.get("use_rubric") else None
-    return fb.generate(p["model"], rubric, p.get("grade", ""), p.get("label", "student"), work_for_model(p["work"]), p.get("notes", ""), p.get("level", ""),
+    return fb.generate(p["model"], rubric, p.get("grade", ""), p.get("label", "student"), work_for_model(p["work"], p.get("worksheet", "")), p.get("notes", ""), p.get("level", ""),
                        p.get("term", ""), p.get("length", fb.DEFAULT_LENGTH), p.get("title", ""), assessment=assessment,
                        closing=term_is_closing(p.get("term", "")))
 
@@ -1025,7 +1035,7 @@ def rubric_for(p):
 
 
 JOB_ID = re.compile(r"job-\d{8}-\d{6}-[0-9a-f]{6}")
-JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric")
+JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric", "worksheet")
 QUEUE = None
 
 
@@ -1168,6 +1178,24 @@ def enqueue_teams_students_job(body):
 
 
 TEAMS_STUDENTS_RUNNER = lambda cls, title: teams_runner("read", cls, title, students=True)
+
+def read_worksheet_link(link):
+    """The text of the blank worksheet page at a OneNote link (typically in the Content Library), for the teacher to check
+    in Setup. Same read-only, one-page reader as notebook collection; nothing is saved here."""
+    found = re.search(r"https://\S+", str(link or ""))          # OneNote's "copy link" often pastes two links
+    if not found:
+        raise ValueError("Paste the web address of the page (it starts with https://).")
+    url = found.group(0)
+    try:
+        onenote_read.check_url(url)
+    except onenote_read.T.ReadError as e:
+        raise ValueError(str(e))
+    res = onenote_runner(url, 40)
+    text = ((res.get("page") or {}).get("text") or "").strip()
+    if not res.get("ok") or not text:
+        raise ValueError((res.get("error") or "No text was found on that page.") + " You can paste the worksheet into the box instead.")
+    return {"text": text}
+
 
 def onenote_runner(url, wait=60):
     """Run onenote_read.py in its own process (same reasons as teams_runner) and return its JSON answer. Tests replace
@@ -2514,6 +2542,12 @@ PAGE = r"""<!doctype html>
   <input id="atitle" placeholder="e.g. Task 2: Define &amp; Ideate" style="margin-bottom:12px">
   <label for="rubric">Assignment instructions</label>
   <textarea id="rubric" placeholder="Paste the assignment instructions here. (Optional if you tick learning standards below.)"></textarea>
+  <label for="worksheet" style="margin-top:12px">Blank worksheet questions <span style="font-weight:400;color:var(--mute)">(optional; paste the unanswered page so the app can tell your questions from student answers)</span></label>
+  <textarea id="worksheet" placeholder="Copy the whole blank worksheet from the Content Library or an unanswered page, and paste it here."></textarea>
+  <div class="row" style="margin-top:8px">
+    <div><input id="worksheet-link" placeholder="Or paste the OneNote link to the blank page in the Content Library"></div>
+    <div><button type="button" id="worksheet-read">Read page into the box</button><div id="worksheet-note" class="status"></div></div>
+  </div>
   <div class="row">
     <div><label for="grade">Grade level</label><select id="grade"></select></div>
     <div><label for="model">Model <span style="font-weight:400;color:var(--mute)">(Ollama or LM Studio)</span></label><select id="model"></select>
@@ -2597,6 +2631,18 @@ fetch("/api/models").then(r=>r.json()).then(d=>{
   $("#modelnote").textContent = (savedOff ? savedEngine + " isn't running, so your last choice isn't available. " : "")
     + (Object.keys(groups).length > 1 ? "Switching engines unloads the other one's model to free memory." : "");
 });
+$("#worksheet-read").onclick = async () => {
+  const note = $("#worksheet-note"), box = $("#worksheet"), btn = $("#worksheet-read");
+  if(box.value.trim() && !confirm("Replace what is in the blank worksheet box with the page from this link?")) return;
+  btn.disabled = true; note.textContent = "Reading the page (a Chrome window opens)…";
+  try {
+    const d = await (await fetch("/api/worksheet-read", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url:$("#worksheet-link").value})})).json();
+    if(d.error) throw new Error(d.error);
+    box.value = d.text; box.dispatchEvent(new Event("input", {bubbles:true}));
+    note.textContent = "Read. Check that this is the blank worksheet (not a student's page), then save the assignment.";
+  } catch(err) { note.textContent = err.message; }
+  btn.disabled = false;
+};
 $("#length").value = ["sentence","paragraph","detailed"].includes(store.get("length")) ? store.get("length") : "paragraph";
 $("#length").onchange = e => store.set("length", e.target.value);
 $("#model").onchange = e => store.set("model_choice", e.target.value);
@@ -2994,7 +3040,7 @@ $("#go").onclick = async () => {
     res.innerHTML = "";
     try {
       const r = await fetch("/api/generate", {method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({model:$("#model").value, rubric, doc:$("#doc").value, standards:stds, grade:c.querySelector(".sgrade").value || $("#grade").value, term:$("#quarter").value ? SCHOOL_YEAR + " " + $("#quarter").value : "", length:$("#length").value, title:$("#atitle").value, label:name,
+        body: JSON.stringify({model:$("#model").value, rubric, worksheet:$("#worksheet").value, doc:$("#doc").value, standards:stds, grade:c.querySelector(".sgrade").value || $("#grade").value, term:$("#quarter").value ? SCHOOL_YEAR + " " + $("#quarter").value : "", length:$("#length").value, title:$("#atitle").value, label:name,
                               work:c.querySelector(".work").value, notes:c.querySelector(".notes").value, level:c.querySelector(".level").value,
                               assignment:(document.querySelector("#asg-pick")||{}).value||"", use_rubric:!!(document.querySelector("#use-rubric")&&document.querySelector("#use-rubric").checked)})});
       const d = await r.json();
@@ -3308,6 +3354,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("too large")
                 body = json.loads(self.rfile.read(n))
                 return self._send(200, criteria_check_for(body) if self.path == "/api/criteria-check" else class_patterns_for(body))
+            except Exception as e:
+                return self._send(200, {"error": _errtext(e)})
+        if self.path == "/api/worksheet-read":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                if n > 20_000:
+                    raise ValueError("too large")
+                return self._send(200, read_worksheet_link(json.loads(self.rfile.read(n)).get("url", "")))
             except Exception as e:
                 return self._send(200, {"error": _errtext(e)})
         if self.path not in ("/api/generate", "/api/team-draft"):

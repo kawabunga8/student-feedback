@@ -80,7 +80,7 @@
     if(!items.length) { say(skipped ? 'Everyone with work already has feedback (tick "Redraft" to write them again).' : 'Paste some student work first.'); return; }
     btn.disabled = true;
     const r = await post('/api/jobs', {assignment: aid, basis: ws() ? ws().basisNow() : '', overwrite: redoBox.checked,
-      settings: {use_rubric: useBox.checked, model: $('#model').value, rubric, doc: $('#doc').value, standards: stds, grade: $('#grade').value,
+      settings: {use_rubric: useBox.checked, model: $('#model').value, rubric, worksheet: $('#worksheet').value, doc: $('#doc').value, standards: stds, grade: $('#grade').value,
                  term: $('#quarter').value ? (window.SCHOOL_YEAR || '') + ' ' + $('#quarter').value : '', length: $('#length').value, title: $('#atitle').value},
       items}).catch(e => ({error: e.message}));
     btn.disabled = false;

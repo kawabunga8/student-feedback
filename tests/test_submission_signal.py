@@ -58,6 +58,30 @@ app.fb.generate = lambda *a, **k: seen.append(a[4]) or "A draft."
 app.draft_for({"model": "m", "rubric": BRIEF, "work": page})
 app.fb.generate = real_gen
 check("draft_for passes the filtered work to the model", seen == [m], seen)
+# with the blank worksheet pasted, printed text is told apart from answers by comparing the two (invented wording)
+BLANK = ("Words to know: PRINTEDGLOSSARY means a list.\nWhy would nobody accept that?\nYour answer:\n"
+         "Fill the table.\nTimeless\nPowerful\nWhat about the universe?\nYour answer:\nWhich letter?\nMy answer: ______")
+filled = BLANK.replace("accept that?\nYour answer:", "accept that?\nYour answer: Because things have causes.").replace("Timeless", "Timeless it made time")
+f = app.ws_text.read(BLANK, filled.replace("\n", " \n\n"))
+check("only the first space is answered", [s["answer"] for s in f["spaces"]] == ["Because things have causes.", "", ""], f)
+check("a table cell is picked up separately", [x["answer"] for x in f["extra"]] == ["it made time"], f)
+m = app.work_for_model(filled, BLANK)
+check("model gets answers, not the glossary", "it made time" in m and "PRINTEDGLOSSARY" not in m and "1 of 3" in m, m)
+check("level follows the spaces", app.submission_signal(filled, BRIEF, BLANK)["state"] == "some")
+check("untouched worksheet is none", app.submission_signal(BLANK, BRIEF, BLANK)["state"] == "none")
+check("a page that isn't this worksheet is left alone", app.ws_text.read(BLANK, A1) is None and app.work_for_model(A1, BLANK) == A1)
+# a OneNote link is read through the one-page reader (stubbed here; OneNote is never contacted)
+asked = []
+app.onenote_runner = lambda url, wait=60: asked.append(url) or {"ok": True, "page": {"text": "Why?\nYour answer:"}}
+link = "https://example.sharepoint.com/sites/x/_layouts/15/Doc.aspx?sourcedoc=abc"
+check("a pasted link is read", app.read_worksheet_link(link + "\nonenote:https://other") == {"text": "Why?\nYour answer:"} and asked == [link], asked)
+def refused(v):
+    try: app.read_worksheet_link(v)
+    except ValueError as e: return str(e)
+    return ""
+check("other addresses are never opened", refused("https://evil.test/Doc.aspx") and refused("nonsense") and len(asked) == 1)
+app.onenote_runner = lambda url, wait=60: {"ok": False, "error": "Sign in first."}
+check("a failed read says to paste instead", "paste" in refused(link))
 # draft_result: 'none' never reaches the model; levels follow the state
 def boom(*a, **k): raise AssertionError("the model must not be called")
 real = app.fb.generate
