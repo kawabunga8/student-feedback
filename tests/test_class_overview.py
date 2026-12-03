@@ -49,7 +49,7 @@ with sync_playwright() as p:
     check("  the Teams status shows, and the counts add up", "Returned" in pg.locator(".overview-table").inner_text() and "2 need attention" in pg.locator(".overview-counts").inner_text() and "2 draft / review pending" in pg.locator(".overview-counts").inner_text(), pg.locator(".overview-counts").inner_text())
     check("B2 no student work or feedback text is copied into the overview", MARK not in pg.locator(".overview").inner_text() and FB not in pg.locator(".overview").inner_text())
     # mark Alpha reviewed through the real button
-    pg.locator(".student").first.locator(".review-controls button").click(); time.sleep(1.4)
+    pg.locator(".student").first.locator(".review-controls button.review-toggle").click(); time.sleep(1.4)
     check("B3 marking a student reviewed moves them to ready to post", "Reviewed · preview posting" in pg.locator(".overview-table").inner_text() and "1 reviewed / posting pending" in pg.locator(".overview-counts").inner_text(), pg.locator(".overview-counts").inner_text())
     check("B3a draft, review and posting actions have distinct groups and destinations", pg.get_by_role('group',name='Draft feedback',exact=True).count()==1 and pg.get_by_role('group',name='Review assessments',exact=True).count()==1 and pg.get_by_role('button',name='Preview Teams posting…',exact=True).count()==1)
     alpha = pg.locator('.overview-table tbody tr',has_text='Alpha Test')

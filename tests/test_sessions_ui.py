@@ -70,9 +70,10 @@ with sync_playwright() as p:
         cards.nth(i).locator(".level").select_option(lv); time.sleep(0.2)
     time.sleep(1.1)
     cards.nth(0).locator(".myschool-comment").fill("Developing: add a client need."); time.sleep(0.3)
-    cards.nth(0).locator(".review-controls button").click(); time.sleep(1.1)
+    cards.nth(0).locator(".review-controls button.review-toggle").click(); time.sleep(1.1)
     check("3 reviewed", "Reviewed" in cards.nth(0).locator(".review-state").text_content())
     pg.click("nav.steps button:nth-child(5)"); time.sleep(0.5)
+    pg.click("details.posting-manual > summary")              # the copy-and-tick list starts folded
     pg.locator(".posting-row input[type=checkbox]").nth(0).click(); time.sleep(1.1)
     fb0 = pg.evaluate("document.querySelectorAll('.student')[0].querySelector('.out').innerText")
     time.sleep(3.5)
@@ -115,7 +116,7 @@ with sync_playwright() as p:
     pg.click("nav.steps button:nth-child(5)"); time.sleep(0.5)
     check("  Teams tick shows changed after posting", "Changed after posting" in pg.text_content(".posting-state"), pg.text_content(".posting-state"))
     # re-review, then change the assignment's instructions and save it: approval void + draft flagged
-    pg.click("nav.steps button:nth-child(4)"); pg.locator(".student").nth(0).locator(".review-controls button").click(); time.sleep(1.1)
+    pg.click("nav.steps button:nth-child(4)"); pg.locator(".student").nth(0).locator(".review-controls button.review-toggle").click(); time.sleep(1.1)
     check("  re-reviewed", "Reviewed" in pg.locator(".student").nth(0).locator(".review-state").text_content())
     time.sleep(2.5)
     pg.click("nav.steps button:nth-child(2)"); pg.fill("#rubric", pg.input_value("#rubric") + "\nInclude a sketch."); time.sleep(0.4)

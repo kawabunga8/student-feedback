@@ -550,25 +550,29 @@
     if(!design.teamsClass && teams.className) { design.teamsClass = teams.className; refreshers.forEach(f => f()); }
     updateBar();
   }
-  // Fill an EMPTY Design step from the Teams instructions: the opening paragraph becomes Purpose, the rest Directions. Teams' own
+  // Fill an EMPTY Design step from the Teams instructions: the opening paragraph becomes Purpose, the rest Directions. A Class Notebook
   // "Where to submit" line becomes the submission page (the Design step writes that line itself, so it must not be kept twice), and
   // Teams' "How you'll be assessed" block is left out (it is the rubric, kept separately). Nothing is invented; if a part is not
   // there it stays empty. Setup then uses the composed student text, so Create in MySchool works straight away.
   function designFromTeams(text) {
     let t = String(text || '').replace(/\r/g, '').trim().replace(/^Instructions:?[ \t]*\n+/i, '');
     const a = t.search(/^How you.ll be assessed/im); if(a >= 0) t = t.slice(0, a).trimEnd();
-    let tail = '';
+    // Only what Teams says: a Class Notebook line becomes the submission page; any other wording stays in the text as written,
+    // and the design states no hand-in place or "click Turn in" line of its own.
     const w = /^Where to submit:[ \t]*(.*)$/im.exec(t);
-    if(w) {
-      const m = /Class Notebook\s*→\s*([^→]+?)\s*→\s*(.+?)(?:\.\s+|\s+(?=Do all )|$)(.*)$/.exec(w[1].trim());     // the page ends at a full stop or before "Do all…"; what follows is the hand-in note
-      if(m) { design.submission.type = 'notebook'; design.submission.section = m[1].trim(); design.submission.page = m[2].trim(); tail = (m[3] || '').trim(); }
+    const m = w && /Class Notebook\s*→\s*([^→]+?)\s*→\s*(.+?)(?:\.(?:\s+|$)|\s+(?=Do all )|$)(.*)$/.exec(w[1].trim());     // the page ends at a full stop or before "Do all…"; what follows is the hand-in note
+    const sub = design.submission, own = sub.completion === emptyDesign().submission.completion ? '' : sub.completion;
+    let tail = '';
+    if(m) {
+      sub.type = 'notebook'; sub.section = m[1].trim(); sub.page = m[2].trim().replace(/^["“](.*)["”]$/, '$1');
+      tail = (m[3] || '').replace('Use the page your teacher sent you and keep its title.', '').trim();
       t = (t.slice(0, w.index) + t.slice(w.index + w[0].length)).replace(/\n{3,}/g, '\n\n').trim();
-    }
+    } else sub.type = 'none';
+    sub.completion = [tail, own].filter(Boolean).join(' ');
     const paras = t.split(/\n{2,}/), first = paras[0] || '';
     const lead = paras.length > 1 && !/^(\d+[.)]|Your tasks)/i.test(first.trim());
     design.purpose = lead ? first.trim() : '';
     design.directions = (lead ? paras.slice(1) : paras).join('\n\n').replace(/^\s*Your tasks:?\s*/i, '').trim();
-    if(tail && !design.submission.completion.includes(tail)) design.submission.completion = tail + ' ' + design.submission.completion;
     if(!designHasContent(design)) return false;
     setField('#rubric', composeRubric(studentInstructions(), lines(design.feedback.mustAddress))); mark('instructions', 'Design step (from Teams)');
     refreshers.forEach(f => f()); changed();
@@ -838,7 +842,7 @@
   // Submission setup
   const sub = card('Submission setup', null, 'student');
   const subGrid = make('div', 'design-grid'); sub.append(subGrid);
-  const dType = bind(field(subGrid, 'Students submit', select([['notebook', 'On a Class Notebook page'], ['teams', 'A file or link in Teams'], ['both', 'Both'], ['forms', 'Microsoft Forms quiz']])),
+  const dType = bind(field(subGrid, 'Students submit', select([['notebook', 'On a Class Notebook page'], ['teams', 'A file or link in Teams'], ['both', 'Both'], ['forms', 'Microsoft Forms quiz'], ['none', 'Not stated (leave it out)']])),
     () => design.submission.type, v => design.submission.type = v);
   const dSection = bind(field(subGrid, 'Notebook section', input('Homework')), () => design.submission.section, v => design.submission.section = v);
   const dPage = bind(field(subGrid, 'Notebook page title', input('Same as the assignment name'), '(distribute the page so every copy has this title)'),
@@ -850,8 +854,10 @@
   sub.append(formsNote);
   dType.addEventListener('change', () => {
     const teamsDone = "When you're finished, click Turn in in Teams.", formsDone = 'Complete the quiz and click Submit in Microsoft Forms.';
-    if(design.submission.type === 'forms' && design.submission.completion === teamsDone) design.submission.completion = formsDone;
-    else if(design.submission.type !== 'forms' && design.submission.completion === formsDone) design.submission.completion = teamsDone;
+    const sub = design.submission;
+    if(sub.type === 'none') { if(sub.completion === teamsDone || sub.completion === formsDone) sub.completion = ''; }
+    else if(sub.type === 'forms' && (!sub.completion || sub.completion === teamsDone)) sub.completion = formsDone;
+    else if(sub.type !== 'forms' && (!sub.completion || sub.completion === formsDone)) sub.completion = teamsDone;
     dCompletion.value = design.submission.completion; changed();
   });
 
@@ -965,7 +971,8 @@
     if(['notebook', 'both'].includes(s.type)) where.push('Class Notebook → ' + (s.section.trim() || 'Homework') + ' → "' + (page || 'the page your teacher sent') + '". Use the page your teacher sent you and keep its title.');
     if(['teams', 'both'].includes(s.type)) where.push('attach your work to this assignment in Teams' + (s.files.trim() ? ' (' + s.files.trim() + ')' : '') + '.');
     if(s.type === 'forms') where.push('complete the Microsoft Forms quiz linked in this Teams assignment.');
-    parts.push('Where to submit: ' + where.join(' Also ') + (s.completion.trim() ? '\n' + s.completion.trim() : ''));
+    if(where.length) parts.push('Where to submit: ' + where.join(' Also ') + (s.completion.trim() ? '\n' + s.completion.trim() : ''));
+    else if(s.completion.trim()) parts.push(s.completion.trim());
     if(crits.length) parts.push('Success criteria:\n' + crits.map(c => '- ' + c.text.trim()).join('\n'));
     const shows = crits.filter(c => c.evidence.trim());
     if(shows.length) parts.push('What to show for each:\n' + shows.map(c => '- ' + c.text.trim() + ': ' + c.evidence.trim()).join('\n'));

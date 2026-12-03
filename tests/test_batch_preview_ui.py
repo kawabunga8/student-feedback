@@ -10,7 +10,7 @@ with sync_playwright() as p:
         page=browser.new_page()
         page.set_content('<select id="asg-pick"><option value="synthetic">Synthetic</option></select><input id="atitle" value="Design"><div id="step-delivery"></div>')
         page.evaluate("""() => {
-          window.cards = ['A','B','C','D'].map(id=>({id})); window.marked=[];window.requests=[];
+          window.ROSTER=['A','B','C','D'].map(id=>({id,last:id,first:'Test'})); window.cards = ['A','B','C','D'].map(id=>({id})); window.marked=[];window.requests=[];
           window.feedbackWorkspace={cards:()=>cards,payload:c=>({student_id:c.id,name:c.id,feedback:'Exact feedback '+c.id,assignment:'Design',course:'Synthetic class'}),valid:()=>true,posted:new Map(),tickMatches:()=>false,markPosted:id=>marked.push(id)};
           window.feedbackAssignment={saveForPosting:async()=>true};
           window.fetch=async(url,options)=>{ let data;

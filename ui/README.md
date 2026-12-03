@@ -50,6 +50,9 @@ refused, the MySchool link opened, and ticks in the snapshot.
 
 ## Saved assignments, Design step, Choose from Teams (2026-10-31)
 
+Importing from Teams states a hand-in place only when Teams gives a Class Notebook "Where to submit" line. Otherwise "Students submit" is
+"Not stated", no hand-in or "Turn in" line is added, and any other wording stays in the instructions as written (2026-12-02).
+
 The workspace now opens with **1 Design assignment**, and an assignment bar sits under the steps: pick a saved
 assignment, **Save assignment**, or **Choose from Teams…**. The bar shows the saved version and whether there are
 unsaved changes; leaving the page with unsaved changes asks first. The last assignment reopens when the page loads,
