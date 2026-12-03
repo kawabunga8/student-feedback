@@ -332,6 +332,7 @@
             approvals.delete(c);                                   // a new draft has not been read: the review mark goes
             c.querySelector('.myschool-comment').value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;   // the comment follows the new draft
             if(window.insertDraft) window.insertDraft(c, d.feedback, basisNow());
+            if(window.applySignal) window.applySignal(c, d);
             note.textContent = 'Redrafted. Read it, then mark it reviewed.';
           } catch(err) { note.textContent = 'Could not redraft: ' + err.message; }
           redraft.disabled = reset.disabled = false; refresh();
@@ -363,7 +364,27 @@
     pause.disabled = !document.getElementById('go').disabled;
     renderPosting();
   }
-  const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(p.work.trim() || p.nosub.trim()) && !valid(c) &&
+  // True when the page holds only the teacher's template (title/date header, consent blurb, headings, numbered prompts) and no
+  // answer. Mirrors substantive_work in app.py; tests/test_blank_reflection.js checks the two agree. Lines it does not
+  // recognise count as the student's own words, so an unfamiliar page is never called blank.
+  function blankTemplate(work) {
+    const NO_CONTENT = /^\s*([A-Za-z][\w \-']{0,60}\s*[–—-]\s*(week of|wk of).*|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}|\d{1,2}:\d{2}\s*(am|pm)?)\s*$/i;
+    const HEADING = /^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$/i;
+    const QUESTION = /^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b/i;
+    const IMPERATIVE = /^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b/i;
+    const READER = /\b(you|your|our|this week|next week|last week)\b/i;
+    const prompt = line => {
+      const m = /^\s*\d{1,2}[.)]\s+(\S.*)$/.exec(line); if(!m) return false;
+      const body = m[1].trim(); if(body.split(/\s+/).length < 4) return false;
+      if(QUESTION.test(body)) return body.includes('?');
+      return IMPERATIVE.test(body) && READER.test(body);
+    };
+    const text = String(work || '').replace(/about\s+this\s+reflection\b[\s\S]*?type\s+yes\s+or\s+no\s*:?[^\n]*/i, '');
+    return !text.split('\n').map(l => l.trim()).filter(Boolean)
+      .filter(l => !NO_CONTENT.test(l) && !/^\s*(yes|no)[.!]?\s*$/i.test(l) && !HEADING.test(l) && !prompt(l)).length;
+  }
+  const hasRealWork = c => { const w = c.querySelector('.work').value; return !!w.trim() && !blankTemplate(w); };
+  const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(hasRealWork(c) || p.nosub.trim()) && !valid(c) &&
     !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid); };
   markAll.onclick = () => {
     const todo = cards().filter(reviewable);
@@ -377,9 +398,11 @@
   const reviewableIdentity = c => !!c.dataset.rid && !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid);
   noWork.onclick = () => {
     refresh(); // New cards need their evidence and review fields before bulk editing.
-    const empties = cards().filter(c => !c.querySelector('.work').value.trim() && !c.querySelector('.out:not(.err)') && reviewableIdentity(c));
+    // Empty Work with no draft, or Work that is only the blank template (a page opened but never answered): the template page may already carry a draft, which Apply replaces.
+    const noWorkCandidate = c => { const w = c.querySelector('.work').value; return reviewableIdentity(c) && (w.trim() ? blankTemplate(w) : !c.querySelector('.out:not(.err)')); };
+    const empties = cards().filter(noWorkCandidate);
     const dlg = make('dialog', 'no-work-dialog'); const h = make('h3', '', 'No work found');
-    const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value); list.append(l); return {c, cb}; });
+    const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value + (c.querySelector('.work').value.trim() ? ' (page has no answers; its draft is replaced)' : '')); list.append(l); return {c, cb}; });
     if(!empties.length) list.textContent = 'Every matched student already has work or feedback.';
     const lvl = make('select'); const src = cards()[0]; [...(src ? src.querySelectorAll('.level option') : [])].forEach(o => { const x = make('option', '', o.textContent); x.value = o.value || o.textContent; if(!o.value && o.textContent.startsWith('No level')) x.value = ''; lvl.append(x); });   // any level, none chosen for you
     const checked = make('div'); const sourceBoxes = ['ClassNotebook', 'Teams attachments and links', 'Code.org'].map(n => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' I checked ' + n); checked.append(l); return {n, cb}; });
@@ -390,7 +413,7 @@
     apply.onclick = () => {
       const chosen = picks.filter(x => x.cb.checked).map(x => x.c); if(!chosen.length) { notice.textContent = 'Select at least one student.'; return; }
       if(!txt.value.trim()) { notice.textContent = 'Enter the comment you have reviewed.'; return; }
-      if(chosen.some(c => c.querySelector('.work').value.trim() || c.querySelector('.out:not(.err)') || !reviewableIdentity(c))) { notice.textContent = 'A selected student changed. Close this window and check the selection again.'; return; }
+      if(chosen.some(c => !noWorkCandidate(c))) { notice.textContent = 'A selected student changed. Close this window and check the selection again.'; return; }
       const stamp = new Date().toISOString().slice(0, 10), used = sourceBoxes.filter(x => x.cb.checked).map(x => x.n);
       if(!used.length) { notice.textContent = 'Tick at least one source you checked.'; return; }
       chosen.forEach(c => {

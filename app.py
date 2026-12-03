@@ -3,6 +3,7 @@
 Opens http://127.0.0.1:8765 - served only on this laptop, talks only to a local model (Ollama or LM Studio)."""
 import base64
 import csv
+import difflib
 import html
 import io
 import json
@@ -625,9 +626,240 @@ def save_session(aid, students, base_version):
         return {"path": rel, "session": session, "status": session_status(session, rec)}
 
 
+# Lines that are only an auto-generated title/date/time header, not anything a student wrote.
+NO_CONTENT_LINE = re.compile(
+    r"^\s*([A-Za-z][\w \-']{0,60}\s*[\u2013\u2014-]\s*(week of|wk of).*"          # "EarMaster Reflection - Week of Nov 23"
+    r"|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}"
+    r"|\d{1,2}:\d{2}\s*(am|pm)?)\s*$",
+    re.I,
+)
+
+# The blank EarMaster reflection template students see before they fill it in: an "About this reflection" consent
+# blurb, then a yes/no research-consent question, then seven numbered prompts. None of this is a student's own
+# words, so none of it may ever be treated as their answer. Matched as one block so wording drift in one prompt
+# doesn't silently let the rest of the unfilled template through. A real answer typed right after a numbered
+# prompt (on the next line, before the next numbered prompt) survives, because .*? here is non-greedy up to the
+# fixed next-prompt anchor, not up to the whole rest of the document.
+REFLECTION_TEMPLATE_BLOCK = re.compile(
+    r"about\s+this\s+reflection.*?"
+    r"may\s+i\s+use\s+your\s+reflection\s+for\s+my\s+project\?\s*type\s+yes\s+or\s+no\s*:?"
+    r"(\s*\n?\s*(yes|no)\b[.!]?)?"
+    r".*?before\s+you\s+practi[sz]e\s*\n?"
+    r"1\.\s*open\s+earmaster.*?what\s+do\s+you\s+notice\?\s*\n?"
+    r"2\.\s*set\s+one\s+goal.*?in\s+our\s+music\.\s*\n?"
+    r".*?at\s+the\s+end\s+of\s+the\s+week\s*\n?"
+    r"3\.\s*what\s+did\s+you\s+practise.*?choose\s+yourself\?\s*\n?"
+    r"4\.\s*did\s+you\s+keep\s+practising.*?why\s+or\s+why\s+not\?\s*\n?"
+    r"5\.\s*what\s+changed.*?how\s+the\s+rhythm\s+felt\.\s*\n?"
+    r"6\.\s*did\s+anything\s+besides.*?device\?\s*\n?"
+    r"7\.\s*where\s+to\s+next\?\s*what\s+will\s+you\s+work\s+on\s+next\s+week\?",
+    re.I | re.S,
+)
+
+# A bare consent answer on its own line - a real answer to "Type YES or NO", but not reflection content on its own.
+CONSENT_ANSWER_LINE = re.compile(r"^\s*(yes|no)[.!]?\s*$", re.I)
+
+
+# Template-agnostic pass, for reflection pages whose prompts differ from the exact Nov 23 wording above (a new week's
+# page may have eight prompts, new headings, or reworded questions). It only removes lines that look like the
+# teacher's own prompts, and anything it does not recognise stays as content: a page it cannot read is treated as
+# answered, never as blank. ui/workspace.js (blankTemplate) mirrors these rules; tests/test_blank_reflection.py and
+# tests/test_blank_reflection.js keep the two in step.
+CONSENT_BLOCK = re.compile(r"about\s+this\s+reflection\b.*?type\s+yes\s+or\s+no\s*:?[^\n]*", re.I | re.S)
+HEADING_LINE = re.compile(
+    r"^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week"
+    r"|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$", re.I)
+NUMBERED_PROMPT = re.compile(r"^\s*\d{1,2}[.)]\s+(\S.*)$")
+QUESTION_START = re.compile(r"^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b", re.I)
+IMPERATIVE_START = re.compile(r"^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b", re.I)
+ADDRESSES_READER = re.compile(r"\b(you|your|our|this week|next week|last week)\b", re.I)
+
+
+def looks_like_prompt(line):
+    """A numbered line that reads like the teacher's question or instruction, not a student's numbered answer."""
+    m = NUMBERED_PROMPT.match(line)
+    if not m:
+        return False
+    body = m.group(1).strip()
+    if len(body.split()) < 4:
+        return False
+    if QUESTION_START.match(body):
+        return "?" in body
+    return bool(IMPERATIVE_START.match(body)) and bool(ADDRESSES_READER.search(body))
+
+
+def substantive_work(work):
+    """True only if `work` has real student-written reflection content left over once the blank template (header,
+    consent blurb, the yes/no consent question itself, the section headings and the numbered prompts) is stripped
+    out. A OneNote page a student opened but never answered can still contain some or all of that template text
+    verbatim - that is not a submission, and must never be drafted on as if it were, even if it includes a YES/NO
+    consent answer."""
+    text = REFLECTION_TEMPLATE_BLOCK.sub("", str(work or ""))
+    text = CONSENT_BLOCK.sub("", text)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not NO_CONTENT_LINE.match(ln) and not CONSENT_ANSWER_LINE.match(ln)
+             and not HEADING_LINE.match(ln) and not looks_like_prompt(ln)]
+    return bool(lines)
+
+
+# How much of a page is the assignment's own instruction text, and how much the student added. Instruction lines are
+# matched loosely (case, bullets, numbering and punctuation ignored), so a page copied from the template still matches.
+SIGNAL_NONE_WORDS = 8          # fewer added words than this: nothing was answered
+SIGNAL_MOST = 0.5              # more than this share of the prompts answered counts as "most"
+SIGNAL_ALL = 0.9               # at least this share of the prompts answered counts as "all"; every one is "complete"
+SIGNAL_SUBSTANTIAL_WORDS = 20  # average words per answer that counts as substantial
+SIGNAL_COMMENT = ("Your {task} is incomplete: the page still has only the instructions and no answers yet. "
+                  "Please message me on Teams so we can find a time to catch up.")
+_NUM_LEAD = re.compile(r"^\s*(?:[-*\u2022]+|\d{1,2}[.)])\s*")
+
+
+def _sig_norm(line):
+    return re.sub(r"[^a-z0-9 ]+", "", _NUM_LEAD.sub("", str(line)).lower().replace("\u2013", " ").replace("\u2014", " ")).strip()
+
+
+# Worksheet pages mark each answer space ("Your answer:"). The assignment instructions usually don't repeat the worksheet's
+# questions, so on such a page the spaces themselves are what gets counted.
+ANSWER_SLOT = re.compile(r"^\s*(your answer|my answer|your writing space)\b\s*:?[\s_]*(.*)$", re.I)
+SHEET_LINE = re.compile(r"^\s*(\d{1,2}[.)]\s|(objection\s*\d*|extension|biblical connection|exit ticket|thought experiment|"
+                        r"syllogism fill-in|your explanation must)\b|examining the logic\s*$)", re.I)
+
+
+def answer_slots(work, questions=False):
+    """One entry per answer space on a worksheet page: (marker, the student's words), empty when nothing follows it.
+    Text after a marker is the answer until the next line that reads like the worksheet's own."""
+    slots, current, printed = [], None, ""
+    for ln in (x.strip() for x in str(work or "").splitlines()):
+        if not ln:
+            continue
+        m = ANSWER_SLOT.match(ln)
+        if m:
+            current = [m.group(1).lower(), m.group(2).strip(), printed]
+            slots.append(current)
+        elif current is not None:
+            if SHEET_LINE.match(ln):
+                current, printed = None, ln
+            else:
+                current[1] = (current[1] + " " + ln).strip()
+        else:
+            printed = ln
+    return [tuple(s) if questions else tuple(s[:2]) for s in slots]
+
+
+def work_for_model(work):
+    """On a worksheet page, only what the student typed (with the question each answer belongs to), so printed text
+    can't be praised as theirs. Any other page is returned unchanged."""
+    slots = answer_slots(work, questions=True)
+    if len(slots) < 2:
+        return work
+    done = [(q, t) for _, t, q in slots if re.search(r"[A-Za-z0-9]", t)]
+    blank = [q for _, t, q in slots if not re.search(r"[A-Za-z0-9]", t)]
+    out = [f"This is a worksheet. The student filled in {len(done)} of {len(slots)} answer spaces. Only the lines starting "
+           "\"Student wrote:\" are the student's own words. Question lines are the teacher's: never credit the student with "
+           "anything that appears only in a question."]
+    out += [f"Question (teacher's): {q}\nStudent wrote: {t}" for q, t in done]
+    if blank:
+        out.append("Left blank (not answered):\n" + "\n".join(f"- {q}" for q in blank))
+    return "\n\n".join(out)
+
+
+def slot_signal(slots):
+    """submission_signal for a worksheet page. Multiple-choice letters count as answered but not towards length."""
+    answered = [(k, t) for k, t in slots if re.search(r"[A-Za-z0-9]", t)]
+    written = [len(t.split()) for k, t in answered if k != "my answer"]
+    share = len(answered) / len(slots)
+    avg = sum(written) / len(written) if written else 0
+    state = ("none" if not answered else
+             "substantial" if share >= 1 and avg >= SIGNAL_SUBSTANTIAL_WORDS else
+             "complete" if share >= 1 else
+             "all" if share >= SIGNAL_ALL else
+             "most" if share > SIGNAL_MOST else "some")
+    return {"state": state, "prompts": len(slots), "answered": len(answered),
+            "added_words": sum(len(t.split()) for _, t in answered), "overlap": 0.0}
+
+
+def submission_signal(work, instructions):
+    """Compare a student's page with the assignment's instructions. Returns
+    {"state": "unknown"|"none"|"some"|"most"|"all"|"complete"|"substantial", "prompts", "answered", "added_words", "overlap"}.
+    "none": the page is the instructions (plus at most a few words). "most": more than half of the prompts have an answer.
+    "all": at least 90% have one. "complete": every prompt has one. "substantial": every prompt has an answer of real length. "some": a little was answered. "unknown": the page
+    doesn't resemble the instructions, so no default is offered (the teacher decides)."""
+    ins_lines = [ln.strip() for ln in str(instructions or "").splitlines() if ln.strip()]
+    ins_norm = [(n, ln) for ln in ins_lines for n in [_sig_norm(ln)] if len(n) >= 6]
+    out = {"state": "unknown", "prompts": 0, "answered": 0, "added_words": 0, "overlap": 0.0}
+    raw = str(work or "")
+    slots = answer_slots(raw)
+    if len(slots) >= 2:
+        return slot_signal(slots)
+    work = CONSENT_BLOCK.sub("", REFLECTION_TEMPLATE_BLOCK.sub("", raw))
+    wlines = [ln.strip() for ln in work.splitlines() if ln.strip()]
+    if raw.strip() and not wlines:                         # only the known blank template was on the page
+        out["state"] = "none"
+        return out
+    if not ins_norm or not wlines:
+        return out
+    prompts = sum(1 for ln in ins_lines if re.match(r"^\s*\d{1,2}[.)]\s+\S", ln)) or sum(1 for ln in ins_lines if ln.rstrip().endswith("?"))
+    kinds, words_inst, words_add, segs, cur = [], 0, 0, [], 0
+    for ln in wlines:
+        n = _sig_norm(ln)
+        hit = None
+        for ni, _ in ins_norm:
+            if n == ni or difflib.SequenceMatcher(None, n, ni).ratio() >= 0.85:
+                hit = ""
+                break
+            if len(ni) >= 15 and n.startswith(ni):          # the student typed an answer on the prompt's own line
+                hit = n[len(ni):].strip()
+                break
+        if hit is None and (NO_CONTENT_LINE.match(ln) or CONSENT_ANSWER_LINE.match(ln) or HEADING_LINE.match(ln)):
+            hit = ""
+        if hit is None:
+            added = len(ln.split()); words_add += added; cur += added
+        else:
+            words_inst += max(1, len(n.split()) - len(hit.split()))
+            if hit:
+                added = len(hit.split()); words_add += added; cur += added
+            if cur >= 3:
+                segs.append(cur)
+            cur = 0
+    if cur >= 3:
+        segs.append(cur)
+    overlap = words_inst / max(1, words_inst + words_add)
+    out.update(prompts=prompts, answered=min(len(segs), prompts), added_words=words_add, overlap=round(overlap, 2))
+    if not words_inst:
+        return out                                         # none of the instructions are on the page: the student's own words, so no default
+    if words_add < SIGNAL_NONE_WORDS or not segs:
+        out["state"] = "none"
+        return out
+    if not prompts:
+        return out                                         # nothing to count against: no default, the teacher decides
+    share = out["answered"] / prompts
+    avg = sum(segs) / len(segs)
+    out["state"] = ("substantial" if share >= 1 and avg >= SIGNAL_SUBSTANTIAL_WORDS else
+                    "complete" if share >= 1 else
+                    "all" if share >= SIGNAL_ALL else
+                    "most" if share > SIGNAL_MOST else "some")
+    return out
+
+
+SIGNAL_LEVEL = {"none": "Emerging", "most": "Developing", "all": "Proficient", "complete": "Proficient+",
+                "substantial": "Extending"}
+
+
+def draft_result(p):
+    """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}. A page that is
+    only the instructions gets the 'incomplete' comment without asking the model; the level is a default the teacher can change."""
+    sig = submission_signal(p.get("work", ""), p.get("rubric", ""))
+    task = (p.get("title") or p.get("assignment") or "").strip() or "assignment"
+    if sig["state"] == "none" and str(p.get("work", "")).strip():
+        return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"]}
+    return {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], "")}
+
+
 def draft_for(p):
     """One draft of feedback, from the same request the page sends to /api/generate. Used by that route and by the
     background drafting job, so both write feedback the same way."""
+    if not substantive_work(p.get("work", "")):
+        raise ValueError("There is no submission to draft feedback from (only a blank or header-only page was found). "
+                          "Mark it as no-submission instead of drafting.")
     rubric = p.get("rubric", "").strip()
     picked = [x["text"] for x in load_standards().get(p.get("doc"), []) if x["id"] in p.get("standards", [])]
     if picked:
@@ -635,7 +867,7 @@ def draft_for(p):
     if not rubric:
         raise ValueError("Add an assignment description or choose learning standards.")
     assessment = rubric_for(p) if p.get("use_rubric") else None
-    return fb.generate(p["model"], rubric, p.get("grade", ""), p.get("label", "student"), p["work"], p.get("notes", ""), p.get("level", ""),
+    return fb.generate(p["model"], rubric, p.get("grade", ""), p.get("label", "student"), work_for_model(p["work"]), p.get("notes", ""), p.get("level", ""),
                        p.get("term", ""), p.get("length", fb.DEFAULT_LENGTH), p.get("title", ""), assessment=assessment,
                        closing=term_is_closing(p.get("term", "")))
 
@@ -811,7 +1043,7 @@ def _run_draft_job(queue, job):
              "grade": it.get("grade") or req["settings"].get("grade", ""), "label": it.get("label") or "student",
              "assignment": job["assignment"]}
         try:
-            queue.item_finished(job, nxt["idx"], nxt["key"], "done", result={"feedback": draft_for(p)})
+            queue.item_finished(job, nxt["idx"], nxt["key"], "done", result=draft_result(p))
         except (urllib.error.URLError, ConnectionError):
             engine, _ = fb.split_model(p.get("model", ""))
             raise jobs.JobFailed(fb.unreachable(engine))
@@ -1990,8 +2222,8 @@ def enqueue_draft_job(body):
     items, seen = [], set()
     for it in raw:
         key, work = str(it.get("key", ""))[:64], str(it.get("work", ""))[:200_000]
-        if not key or key in seen or not work.strip():
-            raise ValueError("each item needs a unique key and some work")
+        if not key or key in seen or not substantive_work(work):
+            raise ValueError("each item needs a unique key and some actual submitted work (not just a blank or header-only page)")
         seen.add(key)
         items.append({"key": key, "work": work, "notes": str(it.get("notes", ""))[:20_000], "level": str(it.get("level", ""))[:30],
                       "grade": str(it.get("grade", ""))[:30], "label": str(it.get("label", ""))[:120],
@@ -2771,6 +3003,7 @@ $("#go").onclick = async () => {
       const copy = document.createElement("button"); copy.textContent = "Copy"; copy.style.marginTop = "8px";
       copy.onclick = () => { navigator.clipboard.writeText(out.innerText); copy.textContent = "Copied"; setTimeout(()=>copy.textContent="Copy",1500); };
       res.append(out, copy);
+      if(window.applySignal) window.applySignal(c, d);
     } catch(err) {
       failed++; res.innerHTML = '<div class="out err"></div>'; res.firstChild.textContent = err.message;
     }
@@ -3083,7 +3316,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", 0))
             p = json.loads(self.rfile.read(n))
-            self._send(200, {"feedback": draft_team_for(p) if self.path == "/api/team-draft" else draft_for(p)})
+            self._send(200, {"feedback": draft_team_for(p)} if self.path == "/api/team-draft" else draft_result(p))
         except (urllib.error.URLError, ConnectionError):
             engine, _ = fb.split_model(p.get("model", ""))
             self._send(200, {"error": fb.unreachable(engine) + ", then click Generate again."})

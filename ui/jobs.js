@@ -49,6 +49,17 @@
     if(ws() && ws().draftBasis) ws().draftBasis.set(out, basis || ws().basisNow());
   }
 
+  // The server compares the page with the assignment instructions (see submission_signal in app.py) and offers a default level:
+  // only the instructions on the page = Emerging and a 'no submission' note; more than half answered = Developing; 90% =
+  // Proficient; every prompt = Proficient+; every prompt at length = Extending. See SIGNAL_LEVEL in app.py.
+  function applySignal(c, d) {
+    if(!d || !d.level) return;
+    const l = c.querySelector('.level');
+    if(l && !l.value && [...l.options].some(o => o.value === d.level)) { l.value = d.level; l.dispatchEvent(new Event('change', {bubbles: true})); }
+    const n = c.querySelector('.nosub');
+    if(n && !n.value.trim() && d.signal && d.signal.state === 'none') { n.value = 'No submission: the page holds only the assignment instructions (set by the app ' + new Date().toISOString().slice(0, 10) + '; check it before posting)'; n.dispatchEvent(new Event('input', {bubbles: true})); }
+  }
+  window.applySignal = applySignal;
   window.insertDraft = insertDraft;                    // the Assessment-folder loader puts saved drafts on cards with this
 
   async function queue() {
@@ -118,7 +129,7 @@
       if(!ownsCards(aid) || !c.isConnected) break;                    // switched assignments meanwhile: deliver nothing more, mark nothing more
       if(!same) { notes.changed++; done.push(d.key); continue; }
       if(!j.overwrite && c.querySelector('.out:not(.err)')) { notes.kept++; done.push(d.key); continue; }
-      insertDraft(c, d.feedback, j.basis); notes.put++; done.push(d.key);
+      insertDraft(c, d.feedback, j.basis); applySignal(c, d); notes.put++; done.push(d.key);
     }
     if(done.length) await post('/api/jobs/' + j.id + '/delivered', {keys: done});
     if(notes.put || notes.kept || notes.changed) {
