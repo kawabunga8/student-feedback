@@ -280,6 +280,25 @@ def parse_student_view(text):
             "found": due_at >= 0 and idx["Instructions"] >= 0}
 
 
+def parse_edit_page(raw, text):
+    """Shape the Edit assignment fields like parse_student_view's result, so the rest of the app reads either the same way.
+    Nothing is repaired or guessed: an empty field stays empty."""
+    raw = raw or {}
+    title = re.sub(r"\s+", " ", raw.get("title") or "").strip()
+    instructions = re.sub(r"\n{3,}", "\n\n", "\n".join(l.rstrip() for l in (raw.get("instructions") or "").replace("\r", "").split("\n"))).strip()
+    when = " ".join(x for x in ((raw.get("due_date") or "").strip(), (raw.get("due_time") or "").strip()) if x)
+    lines = [l.strip() for l in (text or "").splitlines()]
+    points = next((l for l in lines if re.fullmatch(r"(?:No points|\d+(?:\.\d+)?\s*points?)", l, re.I)), "")
+    rubrics = [r for r in (raw.get("rubrics") or []) if r]
+    attachments = [a for a in (raw.get("attachments") or []) if a][:30]
+    return {"title": title, "due": ("Due " + when) if when else "", "multiple_submissions": False, "instructions": instructions,
+            "reference_materials": attachments, "reference_materials_read": False,
+            "rubric_present": bool(rubrics), "rubric_read": False, "rubric_name": rubrics[0] if rubrics else "",
+            "points": points, "assigned_to": (raw.get("assigned") or "").strip(),
+            "sections_found": ["Instructions"] if instructions else [], "is_preview": False, "from_edit_page": True,
+            "found": bool(title)}
+
+
 def url_path(url):
     """The path of an address without its ?query or #fragment, and without a trailing slash."""
     return re.split(r"[?#]", url or "", 1)[0].rstrip("/")
@@ -302,7 +321,7 @@ def url_shape(url):
 
 def ids_from_url(url):
     """Class id and assignment id from an Assignments frame address."""
-    m = re.search(r"/classes/([0-9a-f-]{36})/(?:assignment-review|assignments)/([0-9a-f-]{36})", url or "")
+    m = re.search(r"/classes/([0-9a-f-]{36})/(?:assignment-review|assignments|assignment-editor)/([0-9a-f-]{36})", url or "")
     return {"class_id": m.group(1), "assignment_id": m.group(2)} if m else {"class_id": "", "assignment_id": ""}
 
 
@@ -384,7 +403,7 @@ class Session:
 
     # ---- the only clicks this reader makes
     def click(self, kind, locator):
-        if kind not in ("rail-assignments", "list-tab", "list-row", "menu-button", "menu-student-view", "view-rubric"):
+        if kind not in ("rail-assignments", "list-tab", "list-row", "menu-button", "menu-student-view", "menu-edit", "view-rubric"):
             raise ReadError("differs", f"internal: click kind '{kind}' is not allowed")
         locator.click(timeout=5000)
 
@@ -530,7 +549,11 @@ class Session:
             if hit is None:
                 if attempt == 2:
                     raise ReadError("differs", "The assignment was in the list text but its row couldn't be found to open.")
-                self.page.wait_for_timeout(1500); continue
+                # Listing every tab leaves the list in a state where this row may not be drawn at all (Teams only draws rows near
+                # the scroll position). A freshly loaded Assignments page draws it at once, so reload before the second try.
+                self.note("row not drawn after listing the tabs: reloading Assignments")
+                self.page.goto(TEAMS, wait_until="domcontentloaded"); self.page.wait_for_timeout(4000)
+                self.open_assignments(); continue
             self.click("list-row", hit.get_by_text(want["title"], exact=True).first)
             t = self.wait_for("roster", lambda t: want["title"] in t and roster_ready(t))
             # The text can appear before the frame's address settles (the list page's text may still be on screen), so
@@ -587,14 +610,58 @@ class Session:
         self.note("rubric probe: " + json.dumps(self.rubric_probe)[:300])
         return last or t
 
-    def read_rubric(self):
+    EDIT_JS = """() => {
+        const v = s => { const e = document.querySelector(s); return e ? (e.value || e.textContent || '').trim() : ''; };
+        const ins = document.querySelector('[role=textbox][aria-label="Enter instructions"]');
+        const attach = [...document.querySelectorAll('button[aria-label^="Attachment "]')].map(b => (b.getAttribute('aria-label') || '').replace(/^Attachment\\s+/, '').trim());
+        const rub = [...document.querySelectorAll('[aria-label^="View rubric"]')].map(b => (b.getAttribute('aria-label') || '').replace(/^View rubric\\s*/, '').trim());
+        const to = document.querySelector('button[aria-label="Assign to members"]');
+        return {title: v('input[aria-label="Enter title"], input[placeholder="Enter title"]'), instructions: ins ? ins.innerText : '', due_date: v('input[aria-label^="Select a due date"]'),
+                due_time: v('input[aria-label="Time due"]'), attachments: attach, rubrics: rub, assigned: to ? to.textContent.trim() : ''};
+    }"""
+
+    def edit_view(self, want_title):
+        """Read the assignment's own Edit assignment page (title, instructions, due date and time, points, attachments, rubric
+        name, who it is assigned to). Nothing is typed, changed or saved: the browser is closed without pressing Update.
+        Returns the same shape as parse_student_view, or None when the assignment menu has no 'Edit assignment' item."""
+        f = self.frame()
+        self.click("menu-button", f.get_by_role("button", name=re.compile(r"more options|more actions|^\.\.\.$|^\u22ef$", re.I)).first)
+        self.page.wait_for_timeout(800)
+        names = [x.strip() for x in f.get_by_role("menuitem").all_inner_texts()]
+        if "Edit assignment" not in names:
+            self.page.keyboard.press("Escape"); self.page.wait_for_timeout(500)
+            self.note("no 'Edit assignment' in the menu: " + "; ".join(names))
+            return None
+        before = len(self.page.context.pages)
+        self.click("menu-edit", f.get_by_role("menuitem", name=re.compile(r"^Edit assignment$")).first)
+        end = time.time() + 30
+        while time.time() < end and "assignment-editor" not in (self.frame().url if self.frame() else ""):
+            self.page.wait_for_timeout(500)
+        if len(self.page.context.pages) != before:
+            raise ReadError("differs", "Edit assignment opened in a new tab, which this reader doesn't expect.")
+        if "assignment-editor" not in (self.frame().url if self.frame() else ""):
+            raise ReadError("differs", "Edit assignment's address isn't the expected assignment-editor address.", {"log": self.log})
+        last, stable, end = None, 0, time.time() + 20
+        raw = {}
+        while time.time() < end and stable < 2:                     # the fields fill in a moment after the page opens
+            try:
+                raw = self.frame().evaluate(self.EDIT_JS)
+            except Exception:
+                raw = {}
+            cur = json.dumps(raw, sort_keys=True)
+            stable = stable + 1 if cur == last and raw.get("title") else 0
+            last = cur
+            self.page.wait_for_timeout(1000)
+        return parse_edit_page(raw, self.text())
+
+    def read_rubric(self, button=r"^\s*View rubric\s*$"):
         """Open the rubric ('View rubric', exactly one such button, one click) and read its criteria. Never raises for a
         rubric that doesn't look as expected: returns (rubric or None, note) so the instructions and counts already read are
         kept and the rubric simply stays 'present, not read'. A new browser tab or a changed assignment address is the
         exception: that is a real surprise, so it raises and the read stops. The dialog is not closed by clicking: the
         browser is closed when the read ends."""
         f = self.frame()
-        btns = f.get_by_role("button", name=re.compile(r"^\s*View rubric\s*$", re.I)).all()
+        btns = f.get_by_role("button", name=re.compile(button, re.I)).all()
         if len(btns) != 1:
             return None, f"expected exactly one 'View rubric' button, found {len(btns)}; nothing was clicked"
         before_pages, before = len(self.page.context.pages), url_path(f.url)
@@ -688,22 +755,25 @@ def run(op, cls="", title="", wait=120, signin_wait=240, students=False):
             roster = parse_roster(roster_text)
             returned_rows = s.read_returned_tab() if students else None
             roster_url = re.sub(r"[?#].*", "", s.frame().url)
-            sv_text = s.student_view(want["title"])
-            sv = apply_rubric_probe(parse_student_view(sv_text), getattr(s, "rubric_probe", None))
+            sv = s.edit_view(want["title"])          # the assignment's own Edit page is the source of truth; Student view only if that is missing
+            from_edit = sv is not None
+            if sv is None:
+                sv_text = s.student_view(want["title"])
+                sv = apply_rubric_probe(parse_student_view(sv_text), getattr(s, "rubric_probe", None))
             ids2 = ids_from_url(s.frame().url)
             if ids2 != ids:
-                raise ReadError("differs", "The roster and Student view addresses name different assignments; nothing was returned.")
+                raise ReadError("differs", "The roster and the assignment's page addresses name different assignments; nothing was returned.")
             if not sv["found"] or sv["title"] != want["title"]:
-                raise ReadError("differs", "Student view didn't show the expected title and an Instructions section.")
+                raise ReadError("differs", "The assignment page didn't show the expected title" + ("" if from_edit else " and an Instructions section") + ".")
             if sv.get("rubric_present"):          # last, so a surprise here can't lose the instructions or counts
-                rubric, why = s.read_rubric()
+                rubric, why = s.read_rubric(r"^\s*View rubric\b" if from_edit else r"^\s*View rubric\s*$")
                 if rubric:
                     sv["rubric"], sv["rubric_read"] = rubric, True
                 else:
                     sv["rubric_note"] = (sv.get("rubric_note", "") + " Rubric not read: " + why + ".").strip()
                     s.note("rubric not read: " + why)
             return {"op": "read", "read_at": now,
-                    "source": {**ids, "url": roster_url, "student_view_url": re.sub(r"[?#].*", "", s.frame().url),
+                    "source": {**ids, "url": roster_url, "student_view_url": re.sub(r"[?#].*", "", s.frame().url), "read_from": "Edit assignment" if from_edit else "Student view",
                                "teams_class": want["class_name"], "list_title": want["title"], "read_at": now},
                     "list_row": want, "student_view": sv, "roster_counts": roster, "log": s.log,
                     **({"roster_students": with_returned(parse_roster_students(roster_text), returned_rows)} if students else {})}

@@ -3,7 +3,7 @@
 Usage (from the repo folder, tools venv):
   python skills/assignment-followup/scripts/assignment_collect.py OUT_DIR REQUEST.json
 REQUEST.json: {"class": "RCS - H - Q1 ICT 9 [2026-27]", "title": "Task 3: Prototype & Test",
-               "students": ["Chan, Joshua", ...], "tabs": ["To return", "Returned"],
+               "students": ["Example, Alex", ...], "tabs": ["To return", "Returned"],
                "codeorg": {"section": "6708169", "lesson_url": "https://studio.code.org/courses/.../sublevel/5"}}   # codeorg optional
 Writes OUT_DIR/attachments.json (per student: attachment names, popups with url + text, downloaded Word text) and
 OUT_DIR/codeorg.json (per roster student: code length, last saved), plus screenshots in OUT_DIR/shots/.

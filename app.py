@@ -3,6 +3,8 @@
 Opens http://127.0.0.1:8765 - served only on this laptop, talks only to a local model (Ollama or LM Studio)."""
 import base64
 import csv
+import difflib
+import worksheet as ws_text
 import html
 import io
 import json
@@ -24,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import feedback as fb
 import class_patterns as cpat
+import team_draft
 from stage_submissions import base_course_name
 import hashlib
 import sys
@@ -219,7 +222,7 @@ except OSError:
 ASSIGNMENTS_DIR = APP_DATA / "assignments"
 CLASS_MAP = APP_DATA / "class-map.json"
 ASG_ID = re.compile(r"asg-[a-z0-9-]{6,48}")
-RECORD_KEYS = ("id", "title", "course", "grade", "term", "teams", "instructions", "focus", "standards", "length", "design", "sources")
+RECORD_KEYS = ("id", "title", "course", "grade", "term", "teams", "instructions", "worksheet", "focus", "standards", "length", "design", "sources")
 
 
 def _atomic_write_json(path, data):
@@ -246,8 +249,14 @@ def list_assignment_records():
         r = _read_json(p, None)
         if isinstance(r, dict) and r.get("id"):
             out.append({"id": r["id"], "title": r.get("title", ""), "course": (r.get("course") or {}).get("label", ""),
-                        "version": r.get("version", 0), "updated": r.get("updated", "")})
+                        "version": r.get("version", 0), "updated": r.get("updated", ""), "archived": bool(r.get("archived")),
+                        "teamsClass": (r.get("teams") or {}).get("className", "") if isinstance(r.get("teams"), dict) else ""})
     return sorted(out, key=lambda r: r["updated"], reverse=True)
+
+
+def _errtext(e):
+    """A ValueError here is a sentence written for the teacher; anything else keeps its type name for diagnosis."""
+    return str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
 
 
 def load_assignment_record(aid):
@@ -296,14 +305,34 @@ def _save_assignment_record(rec, base_version):
     changed = [k for k in RECORD_KEYS if k not in ("id", "sources") and not same(k)] if old else ["created"]
     if old and not changed:
         return old
-    content = bool(old) and (any(k in changed for k in ("instructions", "focus", "standards")) or _criteria_of(old) != _criteria_of(rec))
+    content = bool(old) and (any(k in changed for k in ("instructions", "worksheet", "focus", "standards")) or _criteria_of(old) != _criteria_of(rec))
     kind = "created" if not old else "content" if content else "title" if changed == ["title"] else "details"
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     version = (old or {}).get("version", 0) + 1
     history = ((old or {}).get("history") or [])[-49:] + [{"version": version, "at": now, "changed": changed, "kind": kind}]
     rec.update(id=aid, version=version, created=(old or {}).get("created", now), updated=now, history=history)
+    if old and old.get("archived"):
+        rec["archived"] = True                      # archiving is filing, not content: a save must not quietly un-archive
     _atomic_write_json(ASSIGNMENTS_DIR / f"{aid}.json", rec)
     return rec
+
+
+def set_assignment_archived(aid, archived):
+    """File an assignment away (or bring it back). Only hides it from the picker: nothing is deleted, and the version,
+    history and updated time are left alone, so drafts and review marks are not treated as outdated."""
+    if not ASG_ID.fullmatch(aid or ""):
+        raise ValueError("bad assignment id")
+    with _save_lock:
+        r = _read_json(ASSIGNMENTS_DIR / f"{aid}.json", None)
+        if not isinstance(r, dict):
+            raise FileNotFoundError(aid)
+        if bool(r.get("archived")) != bool(archived):
+            if archived:
+                r["archived"] = True
+            else:
+                r.pop("archived", None)
+            _atomic_write_json(ASSIGNMENTS_DIR / f"{aid}.json", r)
+        return {"id": aid, "archived": bool(archived)}
 
 
 def save_class_mapping(p):
@@ -321,6 +350,39 @@ def save_class_mapping(p):
 
 
 ASSESSMENT = Path.home() / "Desktop" / "Teaching" / "Assessment"   # Assessment/<year>/<quarter>/<course>/<assignment>/FirstName_LastName.txt
+# Folders holding videos the teacher downloaded (<root>/<student folder>/.../<file>). Played only inside this app's own page,
+# from this Mac, through /api/local-media; nothing is uploaded. Extra folders: STUDENT_FEEDBACK_MEDIA (":"-separated).
+MEDIA_ROOTS = [Path.home() / "Desktop" / "Teaching" / "Scales-1-videos"] + \
+              [Path(p).expanduser() for p in os.environ.get("STUDENT_FEEDBACK_MEDIA", "").split(":") if p.strip()]
+MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}  # .mov as mp4: browsers play H.264 that way
+
+
+def _squash(s):
+    return re.sub(r"\s+", " ", str(s)).strip().lower()
+
+
+def local_media_path(student_name, file_name):
+    """The downloaded copy of one student's video, or None. Only a plain file name under a student folder inside a media root."""
+    fn = str(file_name)
+    if not fn or fn != os.path.basename(fn) or fn.startswith(".") or Path(fn).suffix.lower() not in MEDIA_TYPES:
+        return None
+    want = _squash(student_name)
+    if not want:
+        return None
+    for root in MEDIA_ROOTS:
+        try:
+            rroot = root.resolve()
+            for sd in rroot.iterdir():
+                if sd.is_dir() and _squash(sd.name) == want:
+                    for p in sd.rglob(fn):
+                        rp = p.resolve()
+                        if rp.is_file() and rroot in rp.parents:
+                            return rp
+        except OSError:
+            continue
+    return None
+
+
 SESSION_INDEX = APP_DATA / "session-index.json"        # assignment id -> its folder under Assessment (bookkeeping only)
 SESSION_TEXT = ("student_id", "name", "orig", "grade", "work", "notes", "level", "feedback", "myschool_comment", "basis", "nosub")
 _FS_BAD = re.compile(r'[\x00-\x1f/\\:*?"<>|]')
@@ -565,9 +627,260 @@ def save_session(aid, students, base_version):
         return {"path": rel, "session": session, "status": session_status(session, rec)}
 
 
+# Lines that are only an auto-generated title/date/time header, not anything a student wrote.
+NO_CONTENT_LINE = re.compile(
+    r"^\s*([A-Za-z][\w \-']{0,60}\s*[\u2013\u2014-]\s*(week of|wk of).*"          # "EarMaster Reflection - Week of Nov 23"
+    r"|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}"
+    r"|\d{1,2}:\d{2}\s*(am|pm)?)\s*$",
+    re.I,
+)
+
+# The blank EarMaster reflection template students see before they fill it in: an "About this reflection" consent
+# blurb, then a yes/no research-consent question, then seven numbered prompts. None of this is a student's own
+# words, so none of it may ever be treated as their answer. Matched as one block so wording drift in one prompt
+# doesn't silently let the rest of the unfilled template through. A real answer typed right after a numbered
+# prompt (on the next line, before the next numbered prompt) survives, because .*? here is non-greedy up to the
+# fixed next-prompt anchor, not up to the whole rest of the document.
+REFLECTION_TEMPLATE_BLOCK = re.compile(
+    r"about\s+this\s+reflection.*?"
+    r"may\s+i\s+use\s+your\s+reflection\s+for\s+my\s+project\?\s*type\s+yes\s+or\s+no\s*:?"
+    r"(\s*\n?\s*(yes|no)\b[.!]?)?"
+    r".*?before\s+you\s+practi[sz]e\s*\n?"
+    r"1\.\s*open\s+earmaster.*?what\s+do\s+you\s+notice\?\s*\n?"
+    r"2\.\s*set\s+one\s+goal.*?in\s+our\s+music\.\s*\n?"
+    r".*?at\s+the\s+end\s+of\s+the\s+week\s*\n?"
+    r"3\.\s*what\s+did\s+you\s+practise.*?choose\s+yourself\?\s*\n?"
+    r"4\.\s*did\s+you\s+keep\s+practising.*?why\s+or\s+why\s+not\?\s*\n?"
+    r"5\.\s*what\s+changed.*?how\s+the\s+rhythm\s+felt\.\s*\n?"
+    r"6\.\s*did\s+anything\s+besides.*?device\?\s*\n?"
+    r"7\.\s*where\s+to\s+next\?\s*what\s+will\s+you\s+work\s+on\s+next\s+week\?",
+    re.I | re.S,
+)
+
+# A bare consent answer on its own line - a real answer to "Type YES or NO", but not reflection content on its own.
+CONSENT_ANSWER_LINE = re.compile(r"^\s*(yes|no)[.!]?\s*$", re.I)
+
+
+# Template-agnostic pass, for reflection pages whose prompts differ from the exact Nov 23 wording above (a new week's
+# page may have eight prompts, new headings, or reworded questions). It only removes lines that look like the
+# teacher's own prompts, and anything it does not recognise stays as content: a page it cannot read is treated as
+# answered, never as blank. ui/workspace.js (blankTemplate) mirrors these rules; tests/test_blank_reflection.py and
+# tests/test_blank_reflection.js keep the two in step.
+CONSENT_BLOCK = re.compile(r"about\s+this\s+reflection\b.*?type\s+yes\s+or\s+no\s*:?[^\n]*", re.I | re.S)
+HEADING_LINE = re.compile(
+    r"^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week"
+    r"|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$", re.I)
+NUMBERED_PROMPT = re.compile(r"^\s*\d{1,2}[.)]\s+(\S.*)$")
+QUESTION_START = re.compile(r"^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b", re.I)
+IMPERATIVE_START = re.compile(r"^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b", re.I)
+ADDRESSES_READER = re.compile(r"\b(you|your|our|this week|next week|last week)\b", re.I)
+
+
+def looks_like_prompt(line):
+    """A numbered line that reads like the teacher's question or instruction, not a student's numbered answer."""
+    m = NUMBERED_PROMPT.match(line)
+    if not m:
+        return False
+    body = m.group(1).strip()
+    if len(body.split()) < 4:
+        return False
+    if QUESTION_START.match(body):
+        return "?" in body
+    return bool(IMPERATIVE_START.match(body)) and bool(ADDRESSES_READER.search(body))
+
+
+def substantive_work(work):
+    """True only if `work` has real student-written reflection content left over once the blank template (header,
+    consent blurb, the yes/no consent question itself, the section headings and the numbered prompts) is stripped
+    out. A OneNote page a student opened but never answered can still contain some or all of that template text
+    verbatim - that is not a submission, and must never be drafted on as if it were, even if it includes a YES/NO
+    consent answer."""
+    text = REFLECTION_TEMPLATE_BLOCK.sub("", str(work or ""))
+    text = CONSENT_BLOCK.sub("", text)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not NO_CONTENT_LINE.match(ln) and not CONSENT_ANSWER_LINE.match(ln)
+             and not HEADING_LINE.match(ln) and not looks_like_prompt(ln)]
+    return bool(lines)
+
+
+# How much of a page is the assignment's own instruction text, and how much the student added. Instruction lines are
+# matched loosely (case, bullets, numbering and punctuation ignored), so a page copied from the template still matches.
+SIGNAL_NONE_WORDS = 8          # fewer added words than this: nothing was answered
+SIGNAL_MOST = 0.5              # more than this share of the prompts answered counts as "most"
+SIGNAL_ALL = 0.9               # at least this share of the prompts answered counts as "all"; every one is "complete"
+SIGNAL_SUBSTANTIAL_WORDS = 20  # average words per answer that counts as substantial
+SIGNAL_COMMENT = ("Your {task} is incomplete: the page still has only the instructions and no answers yet. "
+                  "Please message me on Teams so we can find a time to catch up.")
+_NUM_LEAD = re.compile(r"^\s*(?:[-*\u2022]+|\d{1,2}[.)])\s*")
+
+
+def _sig_norm(line):
+    return re.sub(r"[^a-z0-9 ]+", "", _NUM_LEAD.sub("", str(line)).lower().replace("\u2013", " ").replace("\u2014", " ")).strip()
+
+
+# Worksheet pages mark each answer space ("Your answer:"). The assignment instructions usually don't repeat the worksheet's
+# questions, so on such a page the spaces themselves are what gets counted.
+ANSWER_SLOT = re.compile(r"^\s*(your answer|my answer|your writing space)\b\s*:?[\s_]*(.*)$", re.I)
+SHEET_LINE = re.compile(r"^\s*(\d{1,2}[.)]\s|(objection\s*\d*|extension|biblical connection|exit ticket|thought experiment|"
+                        r"syllogism fill-in|your explanation must)\b|examining the logic\s*$)", re.I)
+
+
+def answer_slots(work, questions=False):
+    """One entry per answer space on a worksheet page: (marker, the student's words), empty when nothing follows it.
+    Text after a marker is the answer until the next line that reads like the worksheet's own."""
+    slots, current, printed = [], None, ""
+    for ln in (x.strip() for x in str(work or "").splitlines()):
+        if not ln:
+            continue
+        m = ANSWER_SLOT.match(ln)
+        if m:
+            current = [m.group(1).lower(), m.group(2).strip(), printed]
+            slots.append(current)
+        elif current is not None:
+            if SHEET_LINE.match(ln):
+                current, printed = None, ln
+            else:
+                current[1] = (current[1] + " " + ln).strip()
+        else:
+            printed = ln
+    return [tuple(s) if questions else tuple(s[:2]) for s in slots]
+
+
+def work_for_model(work, worksheet=""):
+    """On a worksheet page, only what the student typed (with the question each answer belongs to), so printed text
+    can't be praised as theirs. Any other page is returned unchanged."""
+    found = ws_text.read(worksheet, work)
+    if found and (found["spaces"] or found["extra"]):
+        return ws_text.for_model(found)
+    slots = answer_slots(work, questions=True)
+    if len(slots) < 2:
+        return work
+    done = [(q, t) for _, t, q in slots if re.search(r"[A-Za-z0-9]", t)]
+    blank = [q for _, t, q in slots if not re.search(r"[A-Za-z0-9]", t)]
+    out = [f"This is a worksheet. The student filled in {len(done)} of {len(slots)} answer spaces. Only the lines starting "
+           "\"Student wrote:\" are the student's own words. Question lines are the teacher's: never credit the student with "
+           "anything that appears only in a question."]
+    out += [f"Question (teacher's): {q}\nStudent wrote: {t}" for q, t in done]
+    if blank:
+        out.append("Left blank (not answered):\n" + "\n".join(f"- {q}" for q in blank))
+    return "\n\n".join(out)
+
+
+def slot_signal(slots):
+    """submission_signal for a worksheet page. Multiple-choice letters count as answered but not towards length."""
+    answered = [(k, t) for k, t in slots if re.search(r"[A-Za-z0-9]", t)]
+    written = [len(t.split()) for k, t in answered if k != "my answer"]
+    share = len(answered) / len(slots)
+    avg = sum(written) / len(written) if written else 0
+    state = ("none" if not answered else
+             "substantial" if share >= 1 and avg >= SIGNAL_SUBSTANTIAL_WORDS else
+             "complete" if share >= 1 else
+             "all" if share >= SIGNAL_ALL else
+             "most" if share > SIGNAL_MOST else "some")
+    return {"state": state, "prompts": len(slots), "answered": len(answered),
+            "added_words": sum(len(t.split()) for _, t in answered), "overlap": 0.0}
+
+
+def submission_signal(work, instructions, worksheet=""):
+    """Compare a student's page with the assignment's instructions. Returns
+    {"state": "unknown"|"none"|"some"|"most"|"all"|"complete"|"substantial", "prompts", "answered", "added_words", "overlap"}.
+    "none": the page is the instructions (plus at most a few words). "most": more than half of the prompts have an answer.
+    "all": at least 90% have one. "complete": every prompt has one. "substantial": every prompt has an answer of real length. "some": a little was answered. "unknown": the page
+    doesn't resemble the instructions, so no default is offered (the teacher decides)."""
+    ins_lines = [ln.strip() for ln in str(instructions or "").splitlines() if ln.strip()]
+    ins_norm = [(n, ln) for ln in ins_lines for n in [_sig_norm(ln)] if len(n) >= 6]
+    out = {"state": "unknown", "prompts": 0, "answered": 0, "added_words": 0, "overlap": 0.0}
+    raw = str(work or "")
+    found = ws_text.read(worksheet, raw) if raw.strip() else None
+    if found and found["spaces"]:                          # the pasted blank worksheet settles what the student typed
+        sig = slot_signal([("my answer" if s["choice"] else "your answer", s["answer"]) for s in found["spaces"]])
+        if sig["state"] == "none" and found["extra"]:
+            sig["state"] = "some"                          # typed only in a table or elsewhere: not blank
+        return sig
+    slots = answer_slots(raw)
+    if len(slots) >= 2:
+        return slot_signal(slots)
+    work = CONSENT_BLOCK.sub("", REFLECTION_TEMPLATE_BLOCK.sub("", raw))
+    wlines = [ln.strip() for ln in work.splitlines() if ln.strip()]
+    if raw.strip() and not wlines:                         # only the known blank template was on the page
+        out["state"] = "none"
+        return out
+    if not ins_norm or not wlines:
+        return out
+    prompts = sum(1 for ln in ins_lines if re.match(r"^\s*\d{1,2}[.)]\s+\S", ln)) or sum(1 for ln in ins_lines if ln.rstrip().endswith("?"))
+    kinds, words_inst, words_add, segs, cur = [], 0, 0, [], 0
+    for ln in wlines:
+        n = _sig_norm(ln)
+        hit = None
+        for ni, _ in ins_norm:
+            if n == ni or difflib.SequenceMatcher(None, n, ni).ratio() >= 0.85:
+                hit = ""
+                break
+            if len(ni) >= 15 and n.startswith(ni):          # the student typed an answer on the prompt's own line
+                hit = n[len(ni):].strip()
+                break
+        if hit is None and (NO_CONTENT_LINE.match(ln) or CONSENT_ANSWER_LINE.match(ln) or HEADING_LINE.match(ln)):
+            hit = ""
+        if hit is None:
+            added = len(ln.split()); words_add += added; cur += added
+        else:
+            words_inst += max(1, len(n.split()) - len(hit.split()))
+            if hit:
+                added = len(hit.split()); words_add += added; cur += added
+            if cur >= 3:
+                segs.append(cur)
+            cur = 0
+    if cur >= 3:
+        segs.append(cur)
+    overlap = words_inst / max(1, words_inst + words_add)
+    out.update(prompts=prompts, answered=min(len(segs), prompts), added_words=words_add, overlap=round(overlap, 2))
+    if not words_inst:
+        return out                                         # none of the instructions are on the page: the student's own words, so no default
+    if words_add < SIGNAL_NONE_WORDS or not segs:
+        out["state"] = "none"
+        return out
+    if not prompts:
+        return out                                         # nothing to count against: no default, the teacher decides
+    share = out["answered"] / prompts
+    avg = sum(segs) / len(segs)
+    out["state"] = ("substantial" if share >= 1 and avg >= SIGNAL_SUBSTANTIAL_WORDS else
+                    "complete" if share >= 1 else
+                    "all" if share >= SIGNAL_ALL else
+                    "most" if share > SIGNAL_MOST else "some")
+    return out
+
+
+SIGNAL_LEVEL = {"none": "Emerging", "most": "Developing", "all": "Proficient", "complete": "Proficient+",
+                "substantial": "Extending"}
+
+
+def draft_result(p):
+    """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}. A page that is
+    only the instructions gets the 'incomplete' comment without asking the model; the level is a default the teacher can change."""
+    sig = submission_signal(p.get("work", ""), p.get("rubric", ""), p.get("worksheet", ""))
+    task = (p.get("title") or p.get("assignment") or "").strip() or "assignment"
+    if sig["state"] == "none" and str(p.get("work", "")).strip():
+        return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"]}
+    return {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], "")}
+
+
+def level_check(p):
+    """For each {key, work}: the highest level the page's answered spaces support under SIGNAL_LEVEL, so the page can warn about a
+    level set earlier (an older draft, a hand edit). "max" is "" when the page can't be judged; "some" answered caps at Emerging."""
+    out = {}
+    for s in (p.get("students") or [])[:100]:
+        sig = submission_signal(s.get("work", ""), p.get("rubric", ""), p.get("worksheet", ""))
+        top = "Emerging" if sig["state"] == "some" else SIGNAL_LEVEL.get(sig["state"], "")
+        out[str(s.get("key", ""))] = {"max": top, "state": sig["state"], "answered": sig["answered"], "prompts": sig["prompts"]}
+    return {"results": out}
+
+
 def draft_for(p):
     """One draft of feedback, from the same request the page sends to /api/generate. Used by that route and by the
     background drafting job, so both write feedback the same way."""
+    if not substantive_work(p.get("work", "")):
+        raise ValueError("There is no submission to draft feedback from (only a blank or header-only page was found). "
+                          "Mark it as no-submission instead of drafting.")
     rubric = p.get("rubric", "").strip()
     picked = [x["text"] for x in load_standards().get(p.get("doc"), []) if x["id"] in p.get("standards", [])]
     if picked:
@@ -575,9 +888,15 @@ def draft_for(p):
     if not rubric:
         raise ValueError("Add an assignment description or choose learning standards.")
     assessment = rubric_for(p) if p.get("use_rubric") else None
-    return fb.generate(p["model"], rubric, p.get("grade", ""), p.get("label", "student"), p["work"], p.get("notes", ""), p.get("level", ""),
+    return fb.generate(p["model"], rubric, p.get("grade", ""), p.get("label", "student"), work_for_model(p["work"], p.get("worksheet", "")), p.get("notes", ""), p.get("level", ""),
                        p.get("term", ""), p.get("length", fb.DEFAULT_LENGTH), p.get("title", ""), assessment=assessment,
                        closing=term_is_closing(p.get("term", "")))
+
+
+def draft_team_for(p):
+    """One draft comment for a group project, from a transcript of the team's video and the assignment's criteria. Same drafter
+    and rules as draft_for (criteria, rubric, retries); the transcript is the only evidence and no student is named."""
+    return team_draft.tidy(draft_for(team_draft.team_request(p)))
 
 
 def criteria_check_for(p):
@@ -624,8 +943,10 @@ def _evidence_view(d):
                 continue
             u = urllib.parse.urlsplit(str(i.get("url") or ""))
             url = u.geturl() if u.scheme == "https" and u.hostname and u.hostname.endswith(".sharepoint.com") and not u.username else ""
-            items.append({"name": str(i.get("name", ""))[:200], "kind": str(i.get("kind", "other"))[:12],
-                          "bytes": int(i.get("bytes") or 0), "url": url})
+            nm = str(i.get("name", ""))[:200]
+            items.append({"name": nm, "kind": str(i.get("kind", "other"))[:12],
+                          "bytes": int(i.get("bytes") or 0), "url": url,
+                          "local": str(i.get("kind", "")) == "video" and local_media_path((v or {}).get("name", ""), nm) is not None})
         out[str(sid)[:120]] = items
     return out
 
@@ -725,7 +1046,7 @@ def rubric_for(p):
 
 
 JOB_ID = re.compile(r"job-\d{8}-\d{6}-[0-9a-f]{6}")
-JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric")
+JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric", "worksheet")
 QUEUE = None
 
 
@@ -743,14 +1064,14 @@ def _run_draft_job(queue, job):
              "grade": it.get("grade") or req["settings"].get("grade", ""), "label": it.get("label") or "student",
              "assignment": job["assignment"]}
         try:
-            queue.item_finished(job, nxt["idx"], nxt["key"], "done", result={"feedback": draft_for(p)})
+            queue.item_finished(job, nxt["idx"], nxt["key"], "done", result=draft_result(p))
         except (urllib.error.URLError, ConnectionError):
             engine, _ = fb.split_model(p.get("model", ""))
             raise jobs.JobFailed(fb.unreachable(engine))
         except RuntimeError as e:        # the engine answered with its own error (e.g. couldn't load the model): stop, keep the rest queued
             raise jobs.JobFailed(str(e))
         except Exception as e:           # a problem with this student only: record it and carry on
-            queue.item_finished(job, nxt["idx"], nxt["key"], "failed", error=f"{type(e).__name__}: {e}")
+            queue.item_finished(job, nxt["idx"], nxt["key"], "failed", error=_errtext(e))
 
 
 TEAMS_FOLDER = "@teams"      # pseudo-folder for Teams read jobs (kept under App Support, outside Assessment and git)
@@ -868,6 +1189,24 @@ def enqueue_teams_students_job(body):
 
 
 TEAMS_STUDENTS_RUNNER = lambda cls, title: teams_runner("read", cls, title, students=True)
+
+def read_worksheet_link(link):
+    """The text of the blank worksheet page at a OneNote link (typically in the Content Library), for the teacher to check
+    in Setup. Same read-only, one-page reader as notebook collection; nothing is saved here."""
+    found = re.search(r"https://\S+", str(link or ""))          # OneNote's "copy link" often pastes two links
+    if not found:
+        raise ValueError("Paste the web address of the page (it starts with https://).")
+    url = found.group(0)
+    try:
+        onenote_read.check_url(url)
+    except onenote_read.T.ReadError as e:
+        raise ValueError(str(e))
+    res = onenote_runner(url, 40)
+    text = ((res.get("page") or {}).get("text") or "").strip()
+    if not res.get("ok") or not text:
+        raise ValueError((res.get("error") or "No text was found on that page.") + " You can paste the worksheet into the box instead.")
+    return {"text": text}
+
 
 def onenote_runner(url, wait=60):
     """Run onenote_read.py in its own process (same reasons as teams_runner) and return its JSON answer. Tests replace
@@ -1594,6 +1933,93 @@ def enqueue_teams_batch_job(body):
         return QUEUE.enqueue('teams_batch_' + op, aid, rel, req, [{'key': e['student_id'], 'work_sha': ''} for e in entries])
 
 
+TEAMS_CHAT_RUNNER = lambda req, current, item, jid, queue: teams_batch_runner(req, current, item, jid, queue, script='teams_chat.py')
+CHAT_KINDS = ('marks', 'incomplete')   # "marks posted in MSM" / "assignment is not complete"
+
+
+def _chat_sha(text):
+    return hashlib.sha256(' '.join(str(text).split()).encode('utf-8')).hexdigest()
+
+
+def _run_teams_chat_job(queue, job):
+    """One Chrome session for the chat messages (teams_chat.py). Inspect only checks each chat can be opened to exactly that person; a
+    send needs that student to still be a reviewed student and the message to be the one previewed, at the moment of sending."""
+    aid = job['assignment']
+    req = queue.request_of(job)['request']
+    by = {s['student_id']: s for s in req['students']}
+    idx = {i['key']: i['idx'] for i in job['items']}
+    reported = set()
+    def current(sid):
+        if by[sid]['kind'] == 'marks':
+            teams_approved(aid, sid)     # "not complete" goes to students with no review; the class list was checked when the job was queued
+        if _chat_sha(by[sid]['message']) != by[sid]['message_sha']:
+            raise teams_post.PilotError('The message changed. Nothing was sent. Preview again.')
+        if queue.cancel_requested(job['id']):
+            raise teams_post.PilotError('The job was cancelled before sending. Nothing was sent.')
+    def item(it):
+        sid = it['student_id']
+        if sid in reported or sid not in idx:
+            return
+        reported.add(sid)
+        if it.get('error'):
+            return queue.item_finished(job, idx[sid], sid, 'failed', error=it['error'][:300])
+        out = {k: v for k, v in it.items() if k != 'student_id'}
+        out.update(student_id=sid, kind=by[sid]['kind'], target_name=by[sid]['target_name'], message_sha=by[sid]['message_sha'])
+        queue.item_finished(job, idx[sid], sid, 'done', result={'teams_chat': out})
+    final = TEAMS_CHAT_RUNNER(req, current, item, job['id'], queue)
+    why = final if isinstance(final, str) else ''
+    for sid, i in idx.items():
+        if sid not in reported:
+            queue.item_finished(job, i, sid, 'failed', error=_not_attempted(why, reported)[:300])
+
+
+def enqueue_teams_chat_job(body):
+    """op: inspect (opens each chat, types and sends nothing) or send. students: [{student_id, target_name, kind, message}].
+    kind is 'marks' (marks are posted in MySchool) or 'incomplete' (the assignment is not complete). A send needs the teacher's confirmation."""
+    if QUEUE is None:
+        raise ValueError('The job worker is not running.')
+    aid = str(body.get('assignment', '')); rec = load_assignment_record(aid); rel, _ = session_folder(aid, rec)
+    op = body.get('op')
+    if op not in ('inspect', 'send'):
+        raise ValueError('Choose preview or send.')
+    asked = [x for x in (body.get('students') or []) if isinstance(x, dict)][:60]
+    if not asked:
+        raise ValueError('Choose at least one student.')
+    entries, seen, roster_ids = [], set(), None
+    for x in asked:
+        sid = str(x.get('student_id', '')); name = str(x.get('target_name', '')).strip(); kind = str(x.get('kind', ''))
+        text = ' '.join(str(x.get('message', '')).split())
+        if sid in seen:
+            raise ValueError('A student is listed twice.')
+        seen.add(sid)
+        if kind not in CHAT_KINDS:
+            raise ValueError('Choose a message type for every student.')
+        if not name:
+            raise ValueError('Every student needs the name Teams shows.')
+        if not text or len(text) > 1500:
+            raise ValueError('Every message needs text, up to 1500 characters.')
+        try:
+            teams_approved(aid, sid)    # "marks posted" goes only to reviewed students
+        except ValueError:
+            if kind != 'incomplete':
+                raise
+            # "not complete" also goes to students who never submitted: they have no review, so they must be on this course's class list
+            if roster_ids is None:
+                roster_ids = {str(s['id']) for s in roster_for((rec.get('course') or {}).get('name', ''), str(rec.get('term', '')).replace('Q', ''))}
+            if sid not in roster_ids:
+                raise ValueError('Choose a reviewed student, or a student on this course\'s class list.') from None
+        entries.append({'student_id': sid, 'target_name': name, 'kind': kind, 'message': text, 'message_sha': _chat_sha(text)})
+    # A send needs only the teacher's confirmation of the exact students and messages (shown in the app). The browser run checks each
+    # chat's recipient right before typing and stops at the first problem; the separate "inspect" preview is optional.
+    if op == 'send' and body.get('confirm') is not True:
+        raise ValueError('Confirm the exact students and messages before sending.')
+    req = {'mode': op, 'students': entries}
+    with _save_lock:
+        if any(j['type'].startswith(('teams_post_', 'teams_batch_', 'teams_chat_')) and j['state'] in ('queued', 'running', 'waiting_for_sign_in') for j in QUEUE.list_for(aid)):
+            raise ValueError('A Teams job is already active for this assignment.')
+        return QUEUE.enqueue('teams_chat_' + op, aid, rel, req, [{'key': e['student_id'], 'work_sha': ''} for e in entries])
+
+
 def enqueue_teams_post_job(body):
     if QUEUE is None:
         raise ValueError('The job worker is not running.')
@@ -1743,6 +2169,18 @@ def enqueue_myschool_create_job(body):
             claim=aid+':'+prev['course_id']
             if claim in claims:
                 raise ValueError('Save was already requested for this course. Check MySchool and the previous receipt before any retry.')
+            # The same title in the same MySchool course, saved from ANOTHER assignment record, is almost certainly the same
+            # assignment created twice (for example one record that was filled from the wrong Teams assignment). Refuse it.
+            for other_claim, other_job in claims.items():
+                if other_claim.split(':')[0] == aid or other_claim.split(':')[-1] != prev['course_id']:
+                    continue
+                try:
+                    other_req = QUEUE.request_of(QUEUE.get(str(other_job)))['request']
+                except Exception:
+                    continue
+                if ' '.join(str(other_req.get('title', '')).lower().split()) == ' '.join(req['title'].lower().split()):
+                    raise ValueError('“' + req['title'] + '” was already saved to this MySchool course from another assignment record. '
+                                     'Check MySchool before saving again: a second Save would create a duplicate.')
         else:
             raise ValueError('Choose list, preview or save.')
         if any(j['type'].startswith('myschool_create_') and j['state'] in ('queued','running') for j in QUEUE.list_for(aid)):
@@ -1794,7 +2232,7 @@ def start_worker():
             if d == root or not d.is_relative_to(root):
                 raise ValueError("bad folder")
             return d
-        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job}, inside, _atomic_write_json, _read_json)
+        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job, 'teams_chat_inspect':_run_teams_chat_job, 'teams_chat_send':_run_teams_chat_job}, inside, _atomic_write_json, _read_json)
     QUEUE.start()
     return QUEUE
 
@@ -1823,8 +2261,8 @@ def enqueue_draft_job(body):
     items, seen = [], set()
     for it in raw:
         key, work = str(it.get("key", ""))[:64], str(it.get("work", ""))[:200_000]
-        if not key or key in seen or not work.strip():
-            raise ValueError("each item needs a unique key and some work")
+        if not key or key in seen or not substantive_work(work):
+            raise ValueError("each item needs a unique key and some actual submitted work (not just a blank or header-only page)")
         seen.add(key)
         items.append({"key": key, "work": work, "notes": str(it.get("notes", ""))[:20_000], "level": str(it.get("level", ""))[:30],
                       "grade": str(it.get("grade", ""))[:30], "label": str(it.get("label", ""))[:120],
@@ -1833,7 +2271,7 @@ def enqueue_draft_job(body):
     return QUEUE.enqueue("draft", aid, rel, request, items)
 
 
-NOT_RESUMABLE = ("myschool_", "teams_post_", "teams_batch_", "teams_create")   # job types that write somewhere else: never re-run from the old request
+NOT_RESUMABLE = ("myschool_", "teams_post_", "teams_batch_", "teams_chat_", "teams_create")   # job types that write somewhere else: never re-run from the old request
 
 
 def _job_view(job):
@@ -2115,6 +2553,12 @@ PAGE = r"""<!doctype html>
   <input id="atitle" placeholder="e.g. Task 2: Define &amp; Ideate" style="margin-bottom:12px">
   <label for="rubric">Assignment instructions</label>
   <textarea id="rubric" placeholder="Paste the assignment instructions here. (Optional if you tick learning standards below.)"></textarea>
+  <label for="worksheet" style="margin-top:12px">Blank worksheet questions <span style="font-weight:400;color:var(--mute)">(optional; paste the unanswered page so the app can tell your questions from student answers)</span></label>
+  <textarea id="worksheet" placeholder="Copy the whole blank worksheet from the Content Library or an unanswered page, and paste it here."></textarea>
+  <div class="row" style="margin-top:8px">
+    <div><input id="worksheet-link" placeholder="Or paste the OneNote link to the blank page in the Content Library"></div>
+    <div><button type="button" id="worksheet-read">Read page into the box</button><div id="worksheet-note" class="status"></div></div>
+  </div>
   <div class="row">
     <div><label for="grade">Grade level</label><select id="grade"></select></div>
     <div><label for="model">Model <span style="font-weight:400;color:var(--mute)">(Ollama or LM Studio)</span></label><select id="model"></select>
@@ -2198,6 +2642,18 @@ fetch("/api/models").then(r=>r.json()).then(d=>{
   $("#modelnote").textContent = (savedOff ? savedEngine + " isn't running, so your last choice isn't available. " : "")
     + (Object.keys(groups).length > 1 ? "Switching engines unloads the other one's model to free memory." : "");
 });
+$("#worksheet-read").onclick = async () => {
+  const note = $("#worksheet-note"), box = $("#worksheet"), btn = $("#worksheet-read");
+  if(box.value.trim() && !confirm("Replace what is in the blank worksheet box with the page from this link?")) return;
+  btn.disabled = true; note.textContent = "Reading the page (a Chrome window opens)…";
+  try {
+    const d = await (await fetch("/api/worksheet-read", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url:$("#worksheet-link").value})})).json();
+    if(d.error) throw new Error(d.error);
+    box.value = d.text; box.dispatchEvent(new Event("input", {bubbles:true}));
+    note.textContent = "Read. Check that this is the blank worksheet (not a student's page), then save the assignment.";
+  } catch(err) { note.textContent = err.message; }
+  btn.disabled = false;
+};
 $("#length").value = ["sentence","paragraph","detailed"].includes(store.get("length")) ? store.get("length") : "paragraph";
 $("#length").onchange = e => store.set("length", e.target.value);
 $("#model").onchange = e => store.set("model_choice", e.target.value);
@@ -2595,7 +3051,7 @@ $("#go").onclick = async () => {
     res.innerHTML = "";
     try {
       const r = await fetch("/api/generate", {method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({model:$("#model").value, rubric, doc:$("#doc").value, standards:stds, grade:c.querySelector(".sgrade").value || $("#grade").value, term:$("#quarter").value ? SCHOOL_YEAR + " " + $("#quarter").value : "", length:$("#length").value, title:$("#atitle").value, label:name,
+        body: JSON.stringify({model:$("#model").value, rubric, worksheet:$("#worksheet").value, doc:$("#doc").value, standards:stds, grade:c.querySelector(".sgrade").value || $("#grade").value, term:$("#quarter").value ? SCHOOL_YEAR + " " + $("#quarter").value : "", length:$("#length").value, title:$("#atitle").value, label:name,
                               work:c.querySelector(".work").value, notes:c.querySelector(".notes").value, level:c.querySelector(".level").value,
                               assignment:(document.querySelector("#asg-pick")||{}).value||"", use_rubric:!!(document.querySelector("#use-rubric")&&document.querySelector("#use-rubric").checked)})});
       const d = await r.json();
@@ -2604,6 +3060,7 @@ $("#go").onclick = async () => {
       const copy = document.createElement("button"); copy.textContent = "Copy"; copy.style.marginTop = "8px";
       copy.onclick = () => { navigator.clipboard.writeText(out.innerText); copy.textContent = "Copied"; setTimeout(()=>copy.textContent="Copy",1500); };
       res.append(out, copy);
+      if(window.applySignal) window.applySignal(c, d);
     } catch(err) {
       failed++; res.innerHTML = '<div class="out err"></div>'; res.firstChild.textContent = err.message;
     }
@@ -2611,7 +3068,7 @@ $("#go").onclick = async () => {
   $("#status").textContent = (window.feedbackStopRequested ? "Drafting stopped after " + i + " students. Existing drafts remain available." : failed ? "Drafting: " + failed + " of " + cards.length + " failed (see the red messages)." : "Drafting finished. Edit the feedback, then mark it reviewed. Posting is a separate step.") + (skipped.length ? " Skipped " + skipped.length + " already returned in Teams." : "");
   $("#go").disabled = false; $("#dl").disabled = false; $("#dlteams").disabled = false;
 };
-</script><link rel="stylesheet" href="/ui/workspace.css"><script src="/ui/workspace.js"></script><script src="/ui/assignment.js"></script><script src="/ui/jobs.js"></script><script src="/ui/collect.js"></script><script src="/ui/attachments.js"></script><script src="/ui/myschool.js"></script><script src="/ui/teams_post.js"></script><script src="/ui/myschool_create.js"></script><script src="/ui/overview.js"></script><script src="/ui/patterns.js"></script><script src="/ui/vision.js"></script><script src="/ui/observe.js"></script></main></body></html>"""
+</script><link rel="stylesheet" href="/ui/workspace.css"><script src="/ui/workspace.js"></script><script src="/ui/assignment.js"></script><script src="/ui/jobs.js"></script><script src="/ui/collect.js"></script><script src="/ui/attachments.js"></script><script src="/ui/myschool.js"></script><script src="/ui/teams_post.js"></script><script src="/ui/messages.js"></script><script src="/ui/myschool_create.js"></script><script src="/ui/overview.js"></script><script src="/ui/patterns.js"></script><script src="/ui/vision.js"></script><script src="/ui/observe.js"></script></main></body></html>"""
 
 
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -2633,14 +3090,61 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_media(self, aid, sid, fname):
+        """Stream one downloaded video to this page, with Range support so the player can seek."""
+        try:
+            load_assignment_record(aid)
+            rec, d = _observation_folder(aid)
+            stu = (_read_json(d / "evidence.json", {}).get("students") or {}).get(sid) or {}
+            if not any(isinstance(i, dict) and i.get("name") == fname for i in (stu.get("items") or [])):
+                return self._send(404, {"error": "not found"})   # only files the saved evidence list names for this student
+            p = local_media_path(stu.get("name", ""), fname)
+            if p is None:
+                return self._send(404, {"error": "not found"})
+            size = p.stat().st_size
+            start, end = 0, size - 1
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1)); end = int(m.group(2)) if m.group(2) else size - 1
+                else:
+                    start = max(0, size - int(m.group(2)))
+                end = min(end, size - 1)
+                if start > end or start >= size:
+                    self.send_response(416); self.send_header("Content-Range", f"bytes */{size}"); self.send_header("Content-Length", "0"); self.end_headers(); return
+                self.send_response(206); self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Type", MEDIA_TYPES[p.suffix.lower()])
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(p, "rb") as f:
+                f.seek(start); left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk); left -= len(chunk)
+        except (ValueError, FileNotFoundError):
+            self._send(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the player closed the connection (seeking): normal
+
     def do_GET(self):
         if not self._host_ok():
             return
+        if self.path.startswith("/api/local-media?"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self._send_media(q.get("assignment", [""])[0], q.get("student", [""])[0], q.get("file", [""])[0])
         if self.path == "/":
             self._send(200, PAGE.encode(), "text/html")
-        elif self.path in ("/ui/workspace.css", "/ui/workspace.js", "/ui/assignment.js", "/ui/jobs.js", "/ui/collect.js", "/ui/attachments.js", "/ui/myschool.js", "/ui/teams_post.js", "/ui/myschool_create.js", "/ui/overview.js", "/ui/patterns.js", "/ui/vision.js", "/ui/observe.js"):
+        elif self.path in ("/ui/workspace.css", "/ui/workspace.js", "/ui/assignment.js", "/ui/jobs.js", "/ui/collect.js", "/ui/attachments.js", "/ui/myschool.js", "/ui/teams_post.js", "/ui/messages.js", "/ui/myschool_create.js", "/ui/overview.js", "/ui/patterns.js", "/ui/vision.js", "/ui/observe.js"):
             asset = HERE / self.path.lstrip("/")
             self._send(200, asset.read_bytes(), "text/css" if asset.suffix == ".css" else "text/javascript")
+        elif self.path == "/api/team-videos":
+            self._send(200, {"videos": team_draft.video_files()})
         elif self.path == "/api/courses":
             try:
                 cfg = course_data()
@@ -2698,7 +3202,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, FileNotFoundError):
                 self._send(200, {"error": "Job not found."})
             except Exception as e:
-                self._send(200, {"error": f"{type(e).__name__}: {e}"})
+                self._send(200, {"error": _errtext(e)})
         elif self.path.startswith("/api/evidence-listing?"):
             try:
                 aid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("assignment", [""])[0]
@@ -2787,8 +3291,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"error": "No student work found in that folder."})
                 return self._send(200, {"students": [{"name": a, "work": b, "feedback": c} for a, b, c in rows]})
             except Exception as e:
-                return self._send(200, {"error": f"{type(e).__name__}: {e}"})
-        if self.path in ("/api/assignments", "/api/class-map", "/api/session", "/api/session-move", "/api/observations", "/api/observation-claims", "/api/evidence-listing") or self.path.startswith("/api/jobs"):
+                return self._send(200, {"error": _errtext(e)})
+        if self.path in ("/api/assignments", "/api/assignments/archive", "/api/class-map", "/api/session", "/api/session-move", "/api/observations", "/api/observation-claims", "/api/evidence-listing") or self.path.startswith("/api/jobs"):
             # Saving needs a JSON request from this app's own page: another website can't send one without the
             # browser asking first (a preflight this server never approves), and a stated Origin must be this app.
             origin = self.headers.get("Origin")
@@ -2800,6 +3304,11 @@ class Handler(BaseHTTPRequestHandler):
                 if n > (20_000_000 if self.path == "/api/session" or self.path.startswith("/api/jobs") else 500_000):
                     raise ValueError("too large")
                 body = json.loads(self.rfile.read(n))
+                if self.path == "/api/assignments/archive":
+                    try:
+                        return self._send(200, set_assignment_archived(str(body.get("id", "")), bool(body.get("archived"))))
+                    except (ValueError, FileNotFoundError):
+                        return self._send(200, {"error": "Assignment not found."})
                 if self.path == "/api/assignments":
                     try:
                         return self._send(200, {"assignment": save_assignment_record(body.get("assignment") or {}, body.get("baseVersion"))})
@@ -2808,7 +3317,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "conflict": True, "current": c.current})
                 if self.path.startswith("/api/jobs"):
                     if self.path == "/api/jobs":
-                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
+                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "teams_chat": enqueue_teams_chat_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
                         return self._send(200, {"job": _job_view(enqueue(body))})
                     _, _, _, jid, action = self.path.split("/")
                     if not JOB_ID.fullmatch(jid) or QUEUE is None:
@@ -2848,7 +3357,7 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 return self._send(200, {"error": "Not found: that assignment or job doesn't exist."})
             except Exception as e:
-                return self._send(200, {"error": f"{type(e).__name__}: {e}"})
+                return self._send(200, {"error": _errtext(e)})
         if self.path in ("/api/criteria-check", "/api/class-patterns"):
             try:
                 n = int(self.headers.get("Content-Length", 0))
@@ -2857,21 +3366,37 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n))
                 return self._send(200, criteria_check_for(body) if self.path == "/api/criteria-check" else class_patterns_for(body))
             except Exception as e:
-                return self._send(200, {"error": f"{type(e).__name__}: {e}"})
-        if self.path != "/api/generate":
+                return self._send(200, {"error": _errtext(e)})
+        if self.path == "/api/level-check":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                if n > 4_000_000:
+                    raise ValueError("too large")
+                return self._send(200, level_check(json.loads(self.rfile.read(n))))
+            except Exception as e:
+                return self._send(200, {"error": _errtext(e)})
+        if self.path == "/api/worksheet-read":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                if n > 20_000:
+                    raise ValueError("too large")
+                return self._send(200, read_worksheet_link(json.loads(self.rfile.read(n)).get("url", "")))
+            except Exception as e:
+                return self._send(200, {"error": _errtext(e)})
+        if self.path not in ("/api/generate", "/api/team-draft"):
             return self._send(404, {"error": "not found"})
         p = {}
         try:
             n = int(self.headers.get("Content-Length", 0))
             p = json.loads(self.rfile.read(n))
-            self._send(200, {"feedback": draft_for(p)})
+            self._send(200, {"feedback": draft_team_for(p)} if self.path == "/api/team-draft" else draft_result(p))
         except (urllib.error.URLError, ConnectionError):
             engine, _ = fb.split_model(p.get("model", ""))
             self._send(200, {"error": fb.unreachable(engine) + ", then click Generate again."})
         except RuntimeError as e:  # the engine answered with its own error message (e.g. LM Studio couldn't load the model)
             self._send(200, {"error": str(e)})
         except Exception as e:  # surface any failure to the page
-            self._send(200, {"error": f"{type(e).__name__}: {e}"})
+            self._send(200, {"error": _errtext(e)})
 
     def log_message(self, *a):
         pass

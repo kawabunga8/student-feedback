@@ -2,7 +2,7 @@
 
 Opens each student's panel from the roster's To return tab, reads the attachment list's names, closes the panel. Nothing is typed,
 returned or changed; the files themselves are not opened or downloaded. Output: one JSON line {"ok", "students": [{name, status, attachments}]}.
-Request on stdin: {"class", "title", "students": ["Chan, Joshua", ...]}.
+Request on stdin: {"class", "title", "students": ["Example, Alex", ...]}.
 """
 import json
 import sys

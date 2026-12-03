@@ -1,6 +1,7 @@
 /* Performance observations (optional). For work the teacher watches or listens to (video, audio), the teacher records,
    per rubric criterion, a level and a short note. Nothing is ever pre-filled: a level exists only if the teacher picks it.
-   Nothing here reads, plays or uploads media: evidence links open in the teacher's own browser tab on SharePoint.
+   Videos already downloaded to this Mac play inside this page (served by this app from the local folder, never uploaded);
+   otherwise evidence links open in the teacher's own browser tab on SharePoint. The app never judges the playing.
    "Use my notes" copies the typed notes (never levels) into the student's Notes box, which the local drafting model
    already reads. Editing a Notes box voids that student's review like any other edit. Saved beside the session. */
 (() => {
@@ -16,7 +17,7 @@
   const box = make('div', 'card observe');
   box.append(make('h3', '', 'Performance observations (optional)'));
   box.append(make('p', 'hint', 'For video or audio work you watch or listen to yourself: choose a level and write a short note for each criterion. ' +
-    'Nothing is pre-filled and no recording is opened, played or uploaded by this app. “Use my notes” copies your typed notes (not the levels) into the student’s Notes box for drafting.'));
+    'Nothing is pre-filled and the app never judges the recording; videos you have downloaded play on this page from this Mac and are never uploaded. “Use my notes” copies your typed notes (not the levels) into the student’s Notes box for drafting.'));
   const siteIn = make('input'); siteIn.size = 60; siteIn.placeholder = 'https://rcschool.sharepoint.com/sites/<class team site>'; siteIn.setAttribute('aria-label', 'Class team SharePoint site address');
   const listBtn = make('button', '', 'Load evidence list from SharePoint'); listBtn.type = 'button';
   const listStatus = make('p', 'hint'); listStatus.setAttribute('role', 'status');
@@ -28,6 +29,19 @@
   const state = make('select'); state.setAttribute('aria-label', 'Observation status');
   [['unobserved', 'Not watched yet'], ['observed', 'Observed'], ['revisit', 'Needs another look']].forEach(([v, t]) => { const o = make('option', '', t); o.value = v; state.append(o); });
   const evidence = make('div', 'observe-evidence'), rows = make('div', 'observe-criteria');
+  // The student's own Level control, mirrored here so it sits right under the video (the card below stays the source of truth).
+  const levelBox = make('p', 'observe-level'), levelSel = make('select');
+  levelSel.setAttribute('aria-label', 'Level for this student (same as the level on their card)');
+  levelBox.append(make('strong', '', 'Level for this student '), levelSel, ' ', make('span', 'hint', '(only you choose it; same control as on their card)'));
+  const syncLevel = () => {
+    const c = current(), src = c && c.querySelector('.level');
+    levelBox.hidden = !src;
+    if(!src) return;
+    if(levelSel.options.length !== src.options.length) levelSel.replaceChildren(...[...src.options].map(o => { const x = make('option', '', o.textContent); x.value = o.value; return x; }));
+    levelSel.value = src.value;
+  };
+  levelSel.onchange = () => { const c = current(), src = c && c.querySelector('.level'); if(!src) return; src.value = levelSel.value; src.dispatchEvent(new Event('change', {bubbles: true})); };
+  list.addEventListener('change', e => { if(e.target.classList && e.target.classList.contains('level')) syncLevel(); });
   const strengths = make('textarea'); strengths.rows = 2; strengths.placeholder = 'Strengths you noticed'; strengths.setAttribute('aria-label', 'Strengths');
   const nextStep = make('textarea'); nextStep.rows = 2; nextStep.placeholder = 'One next step'; nextStep.setAttribute('aria-label', 'Next step');
   const useNotes = make('button', '', 'Use my notes in this student’s Notes box'), check = make('button', '', 'Check draft against my notes');
@@ -48,16 +62,25 @@
   function renderEvidence(c) {
     evidence.replaceChildren();
     const items = (data && data.evidence && c && data.evidence[c.dataset.rid || '']) || [];
-    if(!items.length) { evidence.append(make('p', 'hint', 'No evidence list loaded for this student. You can still record observations.')); return; }
-    evidence.append(make('p', 'hint', 'Submitted files (metadata only; links open in your own browser tab):'));
+    if(!items.length) { evidence.append(make('p', 'hint', 'No evidence list loaded for this student. You can still record observations.'), levelBox); syncLevel(); return; }
+    evidence.append(make('p', 'hint', 'Submitted files (a Play button appears for videos downloaded to this Mac; other links open in your own browser tab):'));
+    const player = make('video'); player.controls = true; player.preload = 'metadata'; player.hidden = true; player.style.cssText = 'width:100%;max-width:720px;background:#000;border-radius:8px;';
+    const nowPlaying = make('p', 'hint'); nowPlaying.hidden = true;
     const ul = make('ul');
     items.forEach(i => {
       const li = make('li'), kb = Math.max(1, Math.round((i.bytes || 0) / 1024));
       const safe = /^https:\/\/[a-z0-9.-]+\.sharepoint\.com\//i.test(i.url || '');
-      if(safe) { const a = make('a', '', i.name); a.href = i.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; li.append(a); } else li.append(document.createTextNode(i.name));
-      li.append(document.createTextNode(` (${i.kind}, ${kb} KB)`)); ul.append(li);
+      if(i.local) {
+        const b = make('button', '', '▶ ' + i.name); b.type = 'button';
+        b.onclick = () => {
+          player.src = '/api/local-media?assignment=' + encodeURIComponent(aid) + '&student=' + encodeURIComponent(c.dataset.rid || '') + '&file=' + encodeURIComponent(i.name);
+          player.hidden = false; nowPlaying.hidden = false; nowPlaying.textContent = 'Playing: ' + i.name; player.play().catch(() => {});
+        };
+        li.append(b);
+      } else if(safe) { const a = make('a', '', i.name); a.href = i.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; li.append(a); } else li.append(document.createTextNode(i.name));
+      li.append(document.createTextNode(` (${i.kind}, ${kb} KB${i.local ? ', on this Mac' : ''})`)); ul.append(li);
     });
-    evidence.append(ul);
+    evidence.append(player, nowPlaying, levelBox, ul); syncLevel();
   }
 
   function render() {

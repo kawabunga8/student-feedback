@@ -48,7 +48,15 @@ Checked in a browser with synthetic students: only reviewed students listed, cop
 progress, an edit after posting marked as changed and unticked, re-review and re-tick, a non-Teams address
 refused, the MySchool link opened, and ticks in the snapshot.
 
+## Level warning (2026-12-02)
+
+A card whose level is higher than its answered spaces support (`POST /api/level-check`) says so. "Mark reviewed" asks first and
+"Mark all reviewed" leaves it out. Reviews already made are not changed.
+
 ## Saved assignments, Design step, Choose from Teams (2026-10-31)
+
+Importing from Teams states a hand-in place only when Teams gives a Class Notebook "Where to submit" line. Otherwise "Students submit" is
+"Not stated", no hand-in or "Turn in" line is added, and any other wording stays in the instructions as written (2026-12-02).
 
 The workspace now opens with **1 Design assignment**, and an assignment bar sits under the steps: pick a saved
 assignment, **Save assignment**, or **Choose from Teams…**. The bar shows the saved version and whether there are
@@ -173,7 +181,13 @@ Export & posting → **Post all reviewed assessments to MySchool…** (in `ui/my
 
 **Job plumbing.** The batch jobs run one child process per job and stream a JSON line per student (`authorize` before each write, `item` per result, `header` for the MySchool assignment). The parent holds the save lock from `authorize` until that student's `item`, re-checks the approval (a digest of the approved values, not the posting ticks), and kills the child if it goes quiet. Items not reported when the child ends are marked "Not attempted".
 
-**No work found… (`ui/workspace.js`, review toolbar).** For matched students whose Work is empty and who have no feedback. The dialog lists them (all ticked), asks which sources you checked (ClassNotebook and Teams attachments are ticked by default, Code.org is not), and takes a level (any level, or none; nothing is chosen for you) and one comment used for the Teams feedback and the MySchool comment. Apply writes a "No submission found <date> in: <sources>" note into each card's **No submission confirmed** field (saved with the session and part of the approval), leaves Work empty, sets the level and comments through `window.insertDraft`, and marks the students reviewed. It posts nothing. The review gate accepts Work or a no-submission note.
+**No work found… (`ui/workspace.js`, review toolbar).** For matched students whose Work is empty and who have no feedback, and for students whose Work is only the blank reflection template (title/date header, consent blurb, headings, numbered prompts, no answers; any draft they already have is replaced on Apply). A page the rule does not recognise counts as answered, never as blank. The same rule (`substantive_work` in `app.py`) stops drafting on such pages, and Mark reviewed ignores them unless a no-submission note is recorded. The dialog lists them (all ticked), asks which sources you checked (ClassNotebook and Teams attachments are ticked by default, Code.org is not), and takes a level (any level, or none; nothing is chosen for you) and one comment used for the Teams feedback and the MySchool comment. Apply writes a "No submission found <date> in: <sources>" note into each card's **No submission confirmed** field (saved with the session and part of the approval), leaves Work empty, sets the level and comments through `window.insertDraft`, and marks the students reviewed. It posts nothing. The review gate accepts Work or a no-submission note.
 
 **MySchool dialog (`ui/myschool.js`).** "Set each student's status to Graded" is ticked by default because MySchool sets Graded whenever a level is chosen; the preview line states the status that will be saved.
 
+
+## Default level from the instructions
+
+Setup has an optional **Blank worksheet questions** box, saved with the assignment; paste into it, or give a OneNote page link and press **Read page into the box** (read-only, one page, typed text; the link itself is not saved). When the student's page matches it, words not on the blank worksheet are treated as the student's (`worksheet.py`), including table cells, and this replaces the rules below for that page.
+
+When a draft is made, the app counts the page's answer spaces ("Your answer:", "My answer:", "Your writing space") if it has two or more; table cells are not counted. On those pages the drafting model is sent only the student's answers, each with its question, and the list of blanks; table cells are not sent. Otherwise it compares the student's page with the assignment instructions (Setup: Assignment instructions, which holds the Design "For students" text), and offers no level if they contain no numbered lines or questions. Page holds only the instructions (fewer than 8 added words): the comment is the fixed "incomplete" message (the model is not asked), the level defaults to Emerging, and the no-submission note is filled in. More than half of the prompts answered: Developing. At least 90%: Proficient. Every prompt: Proficient+. Every prompt with about 20 words or more each: Extending. A little answered, or a page that doesn't contain the instructions: no default. Defaults only fill an empty level and an empty note, and nothing is marked reviewed. The thresholds are the `SIGNAL_*` constants in app.py.
