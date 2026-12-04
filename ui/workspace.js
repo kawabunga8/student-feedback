@@ -431,6 +431,36 @@
   // Nothing is posted here; posting still asks for its own confirmation. Only matched students with empty Work are offered.
   const NO_WORK_TEXT = 'No submission was found for this task. Please message me on Teams so we can find a time to catch up.';
   const reviewableIdentity = c => !!c.dataset.rid && !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid);
+  // For drafts made without a default level: the same answer-based suggestion a new draft gets (SIGNAL_LEVEL in app.py), on
+  // cards with no level only. Feedback is untouched and nothing is marked reviewed. "some" and "unknown" pages get none.
+  const SUGGEST = {none:'Emerging', most:'Developing', all:'Proficient', complete:'Proficient+', substantial:'Extending'};
+  const fill = make('button', '', 'Fill suggested levels…'); fill.type = 'button';
+  fill.title = 'Suggests a level from how much of the page is answered, not how good it is. Only fills cards with no level.';
+  noWork.after(fill);
+  fill.onclick = async () => {
+    const todo = cards().filter(c => c.querySelector('.work').value.trim() && !c.querySelector('.level').value).map(c => ({c, work:c.querySelector('.work').value}));
+    if(!todo.length) { alert('Every card with work already has a level.'); return; }
+    fill.disabled = true; const found = [];
+    try {
+      for(let i = 0; i < todo.length; i += 100) {
+        const part = todo.slice(i, i + 100);
+        const d = await (await fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+          rubric:document.getElementById('rubric').value, worksheet:document.getElementById('worksheet')?.value || '',
+          students:part.map((x, n) => ({key:String(n), work:x.work}))})})).json();
+        if(!d.results) throw Error(d.error || 'No result.');
+        part.forEach((x, n) => { const level = SUGGEST[d.results[n]?.state]; if(level && [...x.c.querySelector('.level').options].some(o => o.value === level || o.textContent === level)) found.push({...x, level}); });
+      }
+    } catch(e) { alert('Couldn’t check the pages: ' + e.message); return; }
+    finally { fill.disabled = false; }
+    if(!found.length) { alert('No suggestion for the ' + todo.length + ' card(s) without a level: too little is answered, or the page can’t be compared with the instructions.'); return; }
+    const counts = {}; found.forEach(x => { counts[x.level] = (counts[x.level] || 0) + 1; });
+    const left = todo.length - found.length;
+    if(!confirm('Fill ' + found.length + ' level(s): ' + Object.entries(counts).map(([k, v]) => v + ' ' + k).join(', ') + '.' + (left ? '\n' + left + ' card(s) get no suggestion.' : '') +
+      '\n\nThese measure how much was answered, not how good it is. Check each one before marking it reviewed.')) return;
+    found.forEach(x => { const l = x.c.querySelector('.level');
+      if(!l.value && x.c.querySelector('.work').value === x.work) { l.value = x.level; l.dispatchEvent(new Event('change', {bubbles: true})); } });
+    refresh();
+  };
   // Pages the server judges to hold only the assignment's instructions (the same check drafting uses). Never ticked for you.
   async function instructionOnlyPages() {
     const found = new Map(), todo = cards().filter(c => reviewableIdentity(c) && c.querySelector('.work').value.trim());
