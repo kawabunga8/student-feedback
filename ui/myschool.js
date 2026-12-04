@@ -42,7 +42,7 @@
       const line = el('div'); line.style.margin = '8px 0';
       r.levelsInput.hidden = !r.needsLevels; r.levelsInput.disabled = busy;
       const status = r.state === 'saved' ? '✓ saved and verified in MySchool' : r.state === 'ready' ? 'ready: ' + r.preview.target_name + ' · ' + (r.preview.criteria || []).map(c => (c.existing || 'ungraded') + ' → ' + c.chosen).join(', ')
-        : r.state === 'working' ? 'working…' : r.state === 'unattempted' ? 'Not attempted — ' + r.error : r.state === 'uncertain' ? 'Outcome uncertain — check MySchool before trying again. ' + r.error : r.state === 'error' ? 'Preview blocked — ' + r.error : 'waiting';
+        : r.state === 'working' ? 'working…' : r.state === 'unattempted' ? 'Not attempted — ' + r.error : r.state === 'uncertain' ? 'Outcome uncertain — check MySchool before trying again. ' + r.error : r.state === 'error' ? 'Preview blocked — ' + r.error : r.state === 'nolevel' ? 'Needs a level — left out, nothing will be saved. Choose one in Draft & review, then open this again.' : 'waiting';
       line.append(el('strong', r.name + ' — ' + (r.level || 'no level') + '  '), r.levelsInput, el('br'), el('span', status));
       if(r.state === 'ready' && r.preview) {        // the whole change, as the one-student pilot always showed it
         const p = r.preview, det = el('details'); det.append(el('summary', 'Full preview'));
@@ -78,10 +78,13 @@
   }
   async function readMySchool() {
     if(busy) return; const owner = aid(), token = ++generation; busy = true; confirm.checked = false; previewJob = ''; header = null;
-    rows.forEach(r => { if(r.state !== 'saved') { r.state = 'working'; r.error = ''; r.preview = null; } }); draw();
+    // A student with no level (none chosen in the app, none typed here) is left out: the app refuses the whole preview otherwise.
+    const hasLevel = r => !!(r.level || r.levelsInput.value.trim());
+    rows.forEach(r => { if(r.state !== 'saved') { r.state = hasLevel(r) ? 'working' : 'nolevel'; r.error = ''; r.preview = null; } }); draw();
     try {
       await flush();
-      const asked = rows.filter(r => r.state !== 'saved'); if(!asked.length) return;
+      const asked = rows.filter(r => r.state === 'working');
+      if(!asked.length) { if(rows.some(r => r.state === 'nolevel')) message.textContent = 'No student here has a level yet. Choose levels in Draft & review first. Nothing was changed in MySchool.'; return; }
       asked.forEach(r => { r.bound = JSON.stringify(ws().payload(cardOf(r.id))); });
       const d = await post({type:'myschool_batch', op:'inspect', assignment:owner, url:url.value.trim(), mark_graded:graded.checked,
         students: asked.map(r => ({student_id:r.id, ...(r.levelsInput.value.trim() ? {levels:r.levelsInput.value.trim()} : {})}))});
@@ -93,8 +96,10 @@
         else if(it.state === 'failed') { r.state = 'error'; r.error = it.error || 'MySchool did not return a result.'; r.needsLevels = /criteria on the MySchool page|level control/i.test(r.error); }
       });
       previewJob = curJob; keepSet(urlKey(), url.value.trim());
+      const left = rows.filter(r => r.state === 'nolevel');
+      if(rows.some(r => r.needsLevels)) left.forEach(r => { r.needsLevels = true; });   // several criteria: levels can be typed here
       const bad = rows.filter(r => r.state === 'error').length;
-      message.textContent = ready().length + ' ready to save' + (bad ? ' · ' + bad + ' need attention (⚠, not saved)' : '') + '. Nothing was changed in MySchool.';
+      message.textContent = ready().length + ' ready to save' + (bad ? ' · ' + bad + ' need attention (⚠, not saved)' : '') + (left.length ? ' · ' + left.length + ' left out with no level' : '') + '. Nothing was changed in MySchool.';
     } catch(e) { message.textContent = e.message; rows.forEach(r => { if(r.state === 'working') { r.state = 'error'; r.error = e.message; } }); }
     finally { busy = false; draw(); }
   }
