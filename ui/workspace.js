@@ -401,7 +401,7 @@
   // answer. Mirrors substantive_work in app.py; tests/test_blank_reflection.js checks the two agree. Lines it does not
   // recognise count as the student's own words, so an unfamiliar page is never called blank.
   function blankTemplate(work) {
-    const NO_CONTENT = /^\s*([A-Za-z][\w \-']{0,60}\s*[–—-]\s*(week of|wk of).*|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}|\d{1,2}:\d{2}\s*(am|pm)?)\s*$/i;
+    const NO_CONTENT = /^\s*([A-Za-z][\w \-']{0,60}\s*[–—-]\s*(week of|wk of).*|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}|(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s*\d{4}|\d{1,2}:\d{2}\s*(am|pm)?)\s*$/i;
     const HEADING = /^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$/i;
     const QUESTION = /^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b/i;
     const IMPERATIVE = /^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b/i;
@@ -431,13 +431,29 @@
   // Nothing is posted here; posting still asks for its own confirmation. Only matched students with empty Work are offered.
   const NO_WORK_TEXT = 'No submission was found for this task. Please message me on Teams so we can find a time to catch up.';
   const reviewableIdentity = c => !!c.dataset.rid && !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid);
-  noWork.onclick = () => {
+  // Pages the server judges to hold only the assignment's instructions (the same check drafting uses). Never ticked for you.
+  async function instructionOnlyPages() {
+    const found = new Map(), todo = cards().filter(c => reviewableIdentity(c) && c.querySelector('.work').value.trim());
+    for(let i = 0; i < todo.length; i += 100) {
+      const part = todo.slice(i, i + 100).map(c => ({c, work:c.querySelector('.work').value}));
+      try {
+        const d = await (await fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+          rubric:document.getElementById('rubric').value, worksheet:document.getElementById('worksheet')?.value || '',
+          students:part.map((x, n) => ({key:String(n), work:x.work}))})})).json();
+        part.forEach((x, n) => { if(d.results?.[n]?.state === 'none') found.set(x.c, x.work); });
+      } catch(e) { /* without the check, only blank pages are listed */ }
+    }
+    return found;
+  }
+  noWork.onclick = async () => {
     refresh(); // New cards need their evidence and review fields before bulk editing.
+    const instructionsOnly = await instructionOnlyPages();
+    const onlyInstructions = c => instructionsOnly.get(c) === c.querySelector('.work').value;   // an edit since the check drops it
     // Empty Work with no draft, or Work that is only the blank template (a page opened but never answered): the template page may already carry a draft, which Apply replaces.
-    const noWorkCandidate = c => { const w = c.querySelector('.work').value; return reviewableIdentity(c) && (w.trim() ? blankTemplate(w) : !c.querySelector('.out:not(.err)')); };
+    const noWorkCandidate = c => { const w = c.querySelector('.work').value; return reviewableIdentity(c) && (w.trim() ? blankTemplate(w) || onlyInstructions(c) : !c.querySelector('.out:not(.err)')); };
     const empties = cards().filter(noWorkCandidate);
-    const dlg = make('dialog', 'no-work-dialog'); const h = make('h3', '', 'No work found');
-    const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value + (c.querySelector('.work').value.trim() ? ' (page has no answers; its draft is replaced)' : '')); list.append(l); return {c, cb}; });
+    const dlg = make('dialog', 'teams-dialog no-work-dialog'); const h = make('h3', '', 'No work found');
+    const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value + (!c.querySelector('.work').value.trim() ? '' : blankTemplate(c.querySelector('.work').value) ? ' (page has no answers; any draft is replaced)' : ' (page looks like instructions only: check it first; any draft is replaced)')); list.append(l); return {c, cb}; });
     if(!empties.length) list.textContent = 'Every matched student already has work or feedback.';
     const lvl = make('select'); const src = cards()[0]; [...(src ? src.querySelectorAll('.level option') : [])].forEach(o => { const x = make('option', '', o.textContent); x.value = o.value || o.textContent; if(!o.value && o.textContent.startsWith('No level')) x.value = ''; lvl.append(x); });   // any level, none chosen for you
     const checked = make('div'); const sourceBoxes = ['ClassNotebook', 'Teams attachments and links', 'Code.org'].map(n => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' I checked ' + n); checked.append(l); return {n, cb}; });
