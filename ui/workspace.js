@@ -296,7 +296,7 @@
   const checkSig = c => [c.querySelector('.work').value, document.getElementById('rubric').value, document.getElementById('worksheet')?.value || ''].join('\u0000');
   function checkLevels() {
     if(checking) return checking.then(checkLevels);
-    const todo = cards().filter(c => c.querySelector('.work').value.trim() && c.querySelector('.level').value && checks.get(c)?.sig !== checkSig(c)).slice(0, 40);
+    const todo = cards().filter(c => c.querySelector('.work').value.trim() && (c.querySelector('.level').value || c.querySelector('.nosub')?.value.trim()) && checks.get(c)?.sig !== checkSig(c)).slice(0, 40);
     if(!todo.length) return Promise.resolve();
     const sigs = todo.map(checkSig);
     checking = fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
@@ -327,12 +327,21 @@
         const approve = make('button','review-toggle','Mark reviewed'); approve.type = 'button';
         const note = make('span','review-state');
         const warning = make('p','level-warn warn'); warning.setAttribute('role','status'); box.append(warning);
+        // Late work: a no-submission record is still on the card, but the card now holds real work (collected afterwards).
+        const late = make('div','late-work warn'); late.setAttribute('role','status'); late.hidden = true;
+        const lateText = make('span','late-work-text'); const lateBtn = make('button','late-work-clear','Clear no-submission record'); lateBtn.type = 'button';
+        lateBtn.onclick = () => {
+          if(!confirm('Clear ' + (c.querySelector('.name').value.trim() || 'this student') + '\'s no-submission record? This clears the note, level, feedback, MySchool comment and review mark. The work stays. Anything already posted to Teams or MySchool stays there until you post again.')) return;
+          clearNoSubmission(c); note.textContent = 'No-submission record cleared. Draft feedback from the work, then review it.'; refresh();
+        };
+        late.append(lateText, ' ', lateBtn); box.append(late);
         approve.onclick = async () => {
           if(valid(c)) { approvals.delete(c); note.textContent = ''; refresh(); return; }   // already reviewed: this click un-reviews
           const p = payload(c);
           if(!p.student_id || !p.feedback.trim() || !(p.work.trim() || p.nosub.trim())) { note.textContent = 'Match a Course Hub student and draft feedback first.'; return; }   // a level is optional (feedback only); MySchool posting asks for one
           if(cards().some(other => other !== c && other.dataset.rid === c.dataset.rid)) { note.textContent = 'Resolve duplicate student cards before review.'; return; }
           await checkLevels();
+          if(lateWork(c)) { approvals.delete(c); refresh(); note.textContent = 'This card has work and a no-submission record. Clear the record and draft from the work first.'; return; }
           const high = levelWarning(c);
           if(high && !confirm(high + '\n\nMark reviewed with this level anyway?')) { refresh(); return; }
           approvals.set(c,{bound:JSON.stringify(payload(c)),reviewed_at:new Date().toISOString()}); refresh();
@@ -348,6 +357,10 @@
           if(!work.trim()) { note.textContent = 'There is no work to draft from.'; return; }
           const rubric = document.getElementById('rubric').value.trim(), stds = [...document.querySelectorAll('.std:checked')].map(e => e.value);
           if(!rubric && !stds.length) { note.textContent = 'Add an assignment description or tick a learning standard first.'; return; }
+          if(lateWork(c)) {                                       // the no-submission level must not steer the new draft
+            if(!confirm(who() + ' has work and a no-submission record. Clear the record (note, level, feedback and MySchool comment) and draft from the work?')) return;
+            clearNoSubmission(c);
+          }
           if(c.querySelector('.out:not(.err)') && !confirm('Replace ' + who() + '\'s draft with a new one? Edits you made to the current draft are lost.')) return;
           redraft.disabled = reset.disabled = true; note.textContent = 'Writing…';
           try {
@@ -371,17 +384,20 @@
         };
         reset.onclick = () => {
           if(!confirm('Reset ' + who() + '? This clears their draft, MySchool comment, no-submission note, level and review mark. Their work stays. Anything already posted to Teams or MySchool stays posted.')) return;
-          approvals.delete(c);
-          c.querySelector('.result').replaceChildren();
-          c.querySelector('.myschool-comment').value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;
-          const nosub = c.querySelector('.nosub'); if(nosub) nosub.value = '';
-          const lvl = c.querySelector('.level'); lvl.value = ''; lvl.dispatchEvent(new Event('change', {bubbles:true}));
+          clearNoSubmission(c);
           note.textContent = 'Reset. Use Redraft or Generate feedback to write a new draft.'; refresh();
         };
         box.append(label,approve,redraft,reset,note); c.append(box);
       }
       syncMsComment(c);
       const lw = c.querySelector('.level-warn'), high = levelWarning(c); if(lw.textContent !== high) lw.textContent = high; lw.hidden = !high;
+      const lt = c.querySelector('.late-work'), isLate = lateWork(c); lt.hidden = !isLate;
+      if(isLate) {
+        const sent = ['teams', 'myschool'].filter(k => postState(c, k).done).map(k => k === 'teams' ? 'Teams' : 'MySchool');
+        const txt = 'Work was added after the no-submission record (“' + c.querySelector('.nosub').value.trim().slice(0, 80) + '”). Its level, feedback and comment are still on this card. Clear the record, then draft from the work.' +
+          (sent.length ? ' The no-submission feedback already in ' + sent.join(' and ') + ' stays there until you post again.' : '');
+        const t = lt.querySelector('.late-work-text'); if(t.textContent !== txt) t.textContent = txt;
+      }
       const a = approvals.get(c), ok = valid(c);
       c.querySelector('.review-toggle').textContent = ok ? 'Unreview' : 'Mark reviewed';
       if(a) c.querySelector('.review-state').textContent = ok ? 'Reviewed · edits require review again' : 'Changed · review again';
@@ -417,7 +433,23 @@
       .filter(l => !NO_CONTENT.test(l) && !/^\s*(yes|no)[.!]?\s*$/i.test(l) && !HEADING.test(l) && !prompt(l)).length;
   }
   const hasRealWork = c => { const w = c.querySelector('.work').value; return !!w.trim() && !blankTemplate(w); };
-  const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(hasRealWork(c) || p.nosub.trim()) && !valid(c) &&
+  // A no-submission record belongs on a card whose Work is empty, the blank template, or only the instructions. Anything else
+  // means work arrived after the record was made: the record (and its level and comment) is out of date.
+  const pageNone = new WeakMap();   // card -> the Work text the server judged to hold only the instructions
+  const instructionsOnlyPage = c => { const w = c.querySelector('.work').value, k = checks.get(c);
+    return pageNone.get(c) === w || (!!k && k.sig === checkSig(c) && k.result?.state === 'none'); };
+  const lateWork = c => !!c.querySelector('.nosub')?.value.trim() && hasRealWork(c) && !instructionsOnlyPage(c);
+  // Back to "collected, nothing decided": draft, MySchool comment, no-submission note, level and review mark go; the work stays.
+  function clearNoSubmission(c) {
+    approvals.delete(c);
+    c.querySelector('.result').replaceChildren();
+    const ms = c.querySelector('.myschool-comment'); if(ms) ms.value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;
+    const nosub = c.querySelector('.nosub'); if(nosub) nosub.value = '';
+    const lvl = c.querySelector('.level'); lvl.value = ''; lvl.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+  window.clearNoSubmission = clearNoSubmission;
+  window.isBlankTemplate = blankTemplate;
+  const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(hasRealWork(c) || p.nosub.trim()) && !valid(c) && !lateWork(c) &&
     !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid); };
   markAll.onclick = async () => {
     await checkLevels();
@@ -478,6 +510,7 @@
   noWork.onclick = async () => {
     refresh(); // New cards need their evidence and review fields before bulk editing.
     const instructionsOnly = await instructionOnlyPages();
+    instructionsOnly.forEach((w, c) => pageNone.set(c, w));
     const onlyInstructions = c => instructionsOnly.get(c) === c.querySelector('.work').value;   // an edit since the check drops it
     // Empty Work with no draft, or Work that is only the blank template (a page opened but never answered): the template page may already carry a draft, which Apply replaces.
     const noWorkCandidate = c => { const w = c.querySelector('.work').value; return reviewableIdentity(c) && (w.trim() ? blankTemplate(w) || onlyInstructions(c) : !c.querySelector('.out:not(.err)')); };
@@ -643,6 +676,6 @@
   // A verified post records the same "done" tick the teacher would tick by hand: bound to the exact reviewed values.
   const markPosted = (sid, kind, expectedBound) => { const c = cards().find(x => payload(x).student_id === sid); if(!c || !valid(c) || (expectedBound && expectedBound !== JSON.stringify(payload(c)))) return false;
     const t = posted.get(c) || {}; t[kind] = {bound:JSON.stringify(payload(c)), at:new Date().toISOString()}; posted.set(c, t); refresh(); return true; };
-  window.feedbackWorkspace = {cards, payload, valid, approvals, posted, draftBasis, basisNow, refresh, markPosted, tickMatches};
+  window.feedbackWorkspace = {cards, payload, valid, approvals, posted, draftBasis, basisNow, refresh, markPosted, tickMatches, lateWork, clearNoSubmission};
   setInterval(refresh,1000); select(1); refresh();
 })();
