@@ -52,7 +52,7 @@
       for(const {e,c} of planned){
         const work=c.querySelector('.work'),chunks=e.text.map(evidence).filter(chunk=>!work.value.includes(chunk));
         work.value=[work.value.trim(),...chunks].filter(Boolean).join('\n\n');
-        const no=c.querySelector('.nosub');if(no){no.value='';no.dispatchEvent(new Event('input',{bubbles:true}));}
+        const no=c.querySelector('.nosub');if(no&&no.value.trim()&&chunks.length&&typeof window.clearNoSubmission==='function')window.clearNoSubmission(c);else if(no){no.value='';no.dispatchEvent(new Event('input',{bubbles:true}));}
         work.dispatchEvent(new Event('input',{bubbles:true}));
         e.note.textContent=chunks.length?'Text appended to Work. Existing work was preserved; review the assessment again.':'This exact evidence is already in Work; nothing duplicated.';
       }

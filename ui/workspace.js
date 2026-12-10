@@ -296,7 +296,7 @@
   const checkSig = c => [c.querySelector('.work').value, document.getElementById('rubric').value, document.getElementById('worksheet')?.value || ''].join('\u0000');
   function checkLevels() {
     if(checking) return checking.then(checkLevels);
-    const todo = cards().filter(c => c.querySelector('.work').value.trim() && c.querySelector('.level').value && checks.get(c)?.sig !== checkSig(c)).slice(0, 40);
+    const todo = cards().filter(c => c.querySelector('.work').value.trim() && (c.querySelector('.level').value || c.querySelector('.nosub')?.value.trim()) && checks.get(c)?.sig !== checkSig(c)).slice(0, 40);
     if(!todo.length) return Promise.resolve();
     const sigs = todo.map(checkSig);
     checking = fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
@@ -327,12 +327,21 @@
         const approve = make('button','review-toggle','Mark reviewed'); approve.type = 'button';
         const note = make('span','review-state');
         const warning = make('p','level-warn warn'); warning.setAttribute('role','status'); box.append(warning);
+        // Late work: a no-submission record is still on the card, but the card now holds real work (collected afterwards).
+        const late = make('div','late-work warn'); late.setAttribute('role','status'); late.hidden = true;
+        const lateText = make('span','late-work-text'); const lateBtn = make('button','late-work-clear','Clear no-submission record'); lateBtn.type = 'button';
+        lateBtn.onclick = () => {
+          if(!confirm('Clear ' + (c.querySelector('.name').value.trim() || 'this student') + '\'s no-submission record? This clears the note, level, feedback, MySchool comment and review mark. The work stays. Anything already posted to Teams or MySchool stays there until you post again.')) return;
+          clearNoSubmission(c); note.textContent = 'No-submission record cleared. Draft feedback from the work, then review it.'; refresh();
+        };
+        late.append(lateText, ' ', lateBtn); box.append(late);
         approve.onclick = async () => {
           if(valid(c)) { approvals.delete(c); note.textContent = ''; refresh(); return; }   // already reviewed: this click un-reviews
           const p = payload(c);
           if(!p.student_id || !p.feedback.trim() || !(p.work.trim() || p.nosub.trim())) { note.textContent = 'Match a Course Hub student and draft feedback first.'; return; }   // a level is optional (feedback only); MySchool posting asks for one
           if(cards().some(other => other !== c && other.dataset.rid === c.dataset.rid)) { note.textContent = 'Resolve duplicate student cards before review.'; return; }
           await checkLevels();
+          if(lateWork(c)) { approvals.delete(c); refresh(); note.textContent = 'This card has work and a no-submission record. Clear the record and draft from the work first.'; return; }
           const high = levelWarning(c);
           if(high && !confirm(high + '\n\nMark reviewed with this level anyway?')) { refresh(); return; }
           approvals.set(c,{bound:JSON.stringify(payload(c)),reviewed_at:new Date().toISOString()}); refresh();
@@ -348,6 +357,10 @@
           if(!work.trim()) { note.textContent = 'There is no work to draft from.'; return; }
           const rubric = document.getElementById('rubric').value.trim(), stds = [...document.querySelectorAll('.std:checked')].map(e => e.value);
           if(!rubric && !stds.length) { note.textContent = 'Add an assignment description or tick a learning standard first.'; return; }
+          if(lateWork(c)) {                                       // the no-submission level must not steer the new draft
+            if(!confirm(who() + ' has work and a no-submission record. Clear the record (note, level, feedback and MySchool comment) and draft from the work?')) return;
+            clearNoSubmission(c);
+          }
           if(c.querySelector('.out:not(.err)') && !confirm('Replace ' + who() + '\'s draft with a new one? Edits you made to the current draft are lost.')) return;
           redraft.disabled = reset.disabled = true; note.textContent = 'Writing…';
           try {
@@ -371,17 +384,20 @@
         };
         reset.onclick = () => {
           if(!confirm('Reset ' + who() + '? This clears their draft, MySchool comment, no-submission note, level and review mark. Their work stays. Anything already posted to Teams or MySchool stays posted.')) return;
-          approvals.delete(c);
-          c.querySelector('.result').replaceChildren();
-          c.querySelector('.myschool-comment').value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;
-          const nosub = c.querySelector('.nosub'); if(nosub) nosub.value = '';
-          const lvl = c.querySelector('.level'); lvl.value = ''; lvl.dispatchEvent(new Event('change', {bubbles:true}));
+          clearNoSubmission(c);
           note.textContent = 'Reset. Use Redraft or Generate feedback to write a new draft.'; refresh();
         };
         box.append(label,approve,redraft,reset,note); c.append(box);
       }
       syncMsComment(c);
       const lw = c.querySelector('.level-warn'), high = levelWarning(c); if(lw.textContent !== high) lw.textContent = high; lw.hidden = !high;
+      const lt = c.querySelector('.late-work'), isLate = lateWork(c); lt.hidden = !isLate;
+      if(isLate) {
+        const sent = ['teams', 'myschool'].filter(k => postState(c, k).done).map(k => k === 'teams' ? 'Teams' : 'MySchool');
+        const txt = 'Work was added after the no-submission record (“' + c.querySelector('.nosub').value.trim().slice(0, 80) + '”). Its level, feedback and comment are still on this card. Clear the record, then draft from the work.' +
+          (sent.length ? ' The no-submission feedback already in ' + sent.join(' and ') + ' stays there until you post again.' : '');
+        const t = lt.querySelector('.late-work-text'); if(t.textContent !== txt) t.textContent = txt;
+      }
       const a = approvals.get(c), ok = valid(c);
       c.querySelector('.review-toggle').textContent = ok ? 'Unreview' : 'Mark reviewed';
       if(a) c.querySelector('.review-state').textContent = ok ? 'Reviewed · edits require review again' : 'Changed · review again';
@@ -401,7 +417,7 @@
   // answer. Mirrors substantive_work in app.py; tests/test_blank_reflection.js checks the two agree. Lines it does not
   // recognise count as the student's own words, so an unfamiliar page is never called blank.
   function blankTemplate(work) {
-    const NO_CONTENT = /^\s*([A-Za-z][\w \-']{0,60}\s*[–—-]\s*(week of|wk of).*|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}|\d{1,2}:\d{2}\s*(am|pm)?)\s*$/i;
+    const NO_CONTENT = /^\s*([A-Za-z][\w \-']{0,60}\s*[–—-]\s*(week of|wk of).*|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}|(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s*\d{4}|\d{1,2}:\d{2}\s*(am|pm)?)\s*$/i;
     const HEADING = /^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$/i;
     const QUESTION = /^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b/i;
     const IMPERATIVE = /^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b/i;
@@ -417,7 +433,23 @@
       .filter(l => !NO_CONTENT.test(l) && !/^\s*(yes|no)[.!]?\s*$/i.test(l) && !HEADING.test(l) && !prompt(l)).length;
   }
   const hasRealWork = c => { const w = c.querySelector('.work').value; return !!w.trim() && !blankTemplate(w); };
-  const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(hasRealWork(c) || p.nosub.trim()) && !valid(c) &&
+  // A no-submission record belongs on a card whose Work is empty, the blank template, or only the instructions. Anything else
+  // means work arrived after the record was made: the record (and its level and comment) is out of date.
+  const pageNone = new WeakMap();   // card -> the Work text the server judged to hold only the instructions
+  const instructionsOnlyPage = c => { const w = c.querySelector('.work').value, k = checks.get(c);
+    return pageNone.get(c) === w || (!!k && k.sig === checkSig(c) && k.result?.state === 'none'); };
+  const lateWork = c => !!c.querySelector('.nosub')?.value.trim() && hasRealWork(c) && !instructionsOnlyPage(c);
+  // Back to "collected, nothing decided": draft, MySchool comment, no-submission note, level and review mark go; the work stays.
+  function clearNoSubmission(c) {
+    approvals.delete(c);
+    c.querySelector('.result').replaceChildren();
+    const ms = c.querySelector('.myschool-comment'); if(ms) ms.value = ''; delete c.dataset.msAuto; delete c.dataset.msLast;
+    const nosub = c.querySelector('.nosub'); if(nosub) nosub.value = '';
+    const lvl = c.querySelector('.level'); lvl.value = ''; lvl.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+  window.clearNoSubmission = clearNoSubmission;
+  window.isBlankTemplate = blankTemplate;
+  const reviewable = c => { const p = payload(c); return !!p.student_id && !!p.feedback.trim() && !!(hasRealWork(c) || p.nosub.trim()) && !valid(c) && !lateWork(c) &&
     !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid); };
   markAll.onclick = async () => {
     await checkLevels();
@@ -431,13 +463,60 @@
   // Nothing is posted here; posting still asks for its own confirmation. Only matched students with empty Work are offered.
   const NO_WORK_TEXT = 'No submission was found for this task. Please message me on Teams so we can find a time to catch up.';
   const reviewableIdentity = c => !!c.dataset.rid && !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid);
-  noWork.onclick = () => {
+  // For drafts made without a default level: the same answer-based suggestion a new draft gets (SIGNAL_LEVEL in app.py), on
+  // cards with no level only. Feedback is untouched and nothing is marked reviewed. "some" and "unknown" pages get none.
+  const SUGGEST = {none:'Emerging', most:'Developing', all:'Proficient', complete:'Proficient+', substantial:'Extending'};
+  const fill = make('button', '', 'Fill suggested levels…'); fill.type = 'button';
+  fill.title = 'Suggests a level from how much of the page is answered, not how good it is. Only fills cards with no level.';
+  noWork.after(fill);
+  fill.onclick = async () => {
+    const todo = cards().filter(c => c.querySelector('.work').value.trim() && !c.querySelector('.level').value).map(c => ({c, work:c.querySelector('.work').value}));
+    if(!todo.length) { alert('Every card with work already has a level.'); return; }
+    fill.disabled = true; const found = [];
+    try {
+      for(let i = 0; i < todo.length; i += 100) {
+        const part = todo.slice(i, i + 100);
+        const d = await (await fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+          rubric:document.getElementById('rubric').value, worksheet:document.getElementById('worksheet')?.value || '',
+          students:part.map((x, n) => ({key:String(n), work:x.work}))})})).json();
+        if(!d.results) throw Error(d.error || 'No result.');
+        part.forEach((x, n) => { const level = SUGGEST[d.results[n]?.state]; if(level && [...x.c.querySelector('.level').options].some(o => o.value === level || o.textContent === level)) found.push({...x, level}); });
+      }
+    } catch(e) { alert('Couldn’t check the pages: ' + e.message); return; }
+    finally { fill.disabled = false; }
+    if(!found.length) { alert('No suggestion for the ' + todo.length + ' card(s) without a level: too little is answered, or the page can’t be compared with the instructions.'); return; }
+    const counts = {}; found.forEach(x => { counts[x.level] = (counts[x.level] || 0) + 1; });
+    const left = todo.length - found.length;
+    if(!confirm('Fill ' + found.length + ' level(s): ' + Object.entries(counts).map(([k, v]) => v + ' ' + k).join(', ') + '.' + (left ? '\n' + left + ' card(s) get no suggestion.' : '') +
+      '\n\nThese measure how much was answered, not how good it is. Check each one before marking it reviewed.')) return;
+    found.forEach(x => { const l = x.c.querySelector('.level');
+      if(!l.value && x.c.querySelector('.work').value === x.work) { l.value = x.level; l.dispatchEvent(new Event('change', {bubbles: true})); } });
+    refresh();
+  };
+  // Pages the server judges to hold only the assignment's instructions (the same check drafting uses). Never ticked for you.
+  async function instructionOnlyPages() {
+    const found = new Map(), todo = cards().filter(c => reviewableIdentity(c) && c.querySelector('.work').value.trim());
+    for(let i = 0; i < todo.length; i += 100) {
+      const part = todo.slice(i, i + 100).map(c => ({c, work:c.querySelector('.work').value}));
+      try {
+        const d = await (await fetch('/api/level-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+          rubric:document.getElementById('rubric').value, worksheet:document.getElementById('worksheet')?.value || '',
+          students:part.map((x, n) => ({key:String(n), work:x.work}))})})).json();
+        part.forEach((x, n) => { if(d.results?.[n]?.state === 'none') found.set(x.c, x.work); });
+      } catch(e) { /* without the check, only blank pages are listed */ }
+    }
+    return found;
+  }
+  noWork.onclick = async () => {
     refresh(); // New cards need their evidence and review fields before bulk editing.
+    const instructionsOnly = await instructionOnlyPages();
+    instructionsOnly.forEach((w, c) => pageNone.set(c, w));
+    const onlyInstructions = c => instructionsOnly.get(c) === c.querySelector('.work').value;   // an edit since the check drops it
     // Empty Work with no draft, or Work that is only the blank template (a page opened but never answered): the template page may already carry a draft, which Apply replaces.
-    const noWorkCandidate = c => { const w = c.querySelector('.work').value; return reviewableIdentity(c) && (w.trim() ? blankTemplate(w) : !c.querySelector('.out:not(.err)')); };
+    const noWorkCandidate = c => { const w = c.querySelector('.work').value; return reviewableIdentity(c) && (w.trim() ? blankTemplate(w) || onlyInstructions(c) : !c.querySelector('.out:not(.err)')); };
     const empties = cards().filter(noWorkCandidate);
-    const dlg = make('dialog', 'no-work-dialog'); const h = make('h3', '', 'No work found');
-    const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value + (c.querySelector('.work').value.trim() ? ' (page has no answers; its draft is replaced)' : '')); list.append(l); return {c, cb}; });
+    const dlg = make('dialog', 'teams-dialog no-work-dialog'); const h = make('h3', '', 'No work found');
+    const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value + (!c.querySelector('.work').value.trim() ? '' : blankTemplate(c.querySelector('.work').value) ? ' (page has no answers; any draft is replaced)' : ' (page looks like instructions only: check it first; any draft is replaced)')); list.append(l); return {c, cb}; });
     if(!empties.length) list.textContent = 'Every matched student already has work or feedback.';
     const lvl = make('select'); const src = cards()[0]; [...(src ? src.querySelectorAll('.level option') : [])].forEach(o => { const x = make('option', '', o.textContent); x.value = o.value || o.textContent; if(!o.value && o.textContent.startsWith('No level')) x.value = ''; lvl.append(x); });   // any level, none chosen for you
     const checked = make('div'); const sourceBoxes = ['ClassNotebook', 'Teams attachments and links', 'Code.org'].map(n => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' I checked ' + n); checked.append(l); return {n, cb}; });
@@ -597,6 +676,6 @@
   // A verified post records the same "done" tick the teacher would tick by hand: bound to the exact reviewed values.
   const markPosted = (sid, kind, expectedBound) => { const c = cards().find(x => payload(x).student_id === sid); if(!c || !valid(c) || (expectedBound && expectedBound !== JSON.stringify(payload(c)))) return false;
     const t = posted.get(c) || {}; t[kind] = {bound:JSON.stringify(payload(c)), at:new Date().toISOString()}; posted.set(c, t); refresh(); return true; };
-  window.feedbackWorkspace = {cards, payload, valid, approvals, posted, draftBasis, basisNow, refresh, markPosted, tickMatches};
+  window.feedbackWorkspace = {cards, payload, valid, approvals, posted, draftBasis, basisNow, refresh, markPosted, tickMatches, lateWork, clearNoSubmission};
   setInterval(refresh,1000); select(1); refresh();
 })();

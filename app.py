@@ -631,6 +631,7 @@ def save_session(aid, students, base_version):
 NO_CONTENT_LINE = re.compile(
     r"^\s*([A-Za-z][\w \-']{0,60}\s*[\u2013\u2014-]\s*(week of|wk of).*"          # "EarMaster Reflection - Week of Nov 23"
     r"|(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s*\d{0,4}"
+    r"|(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s*\d{4}"  # OneNote page date
     r"|\d{1,2}:\d{2}\s*(am|pm)?)\s*$",
     re.I,
 )

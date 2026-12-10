@@ -9,7 +9,7 @@
   // The first thing still to do for a student. Order matters: earlier problems hide later ones.
   const NEXT = {
     work: ['Add the student’s work', 'attention'], match: ['Match to the class list', 'attention'], duplicate: ['Resolve the duplicate card', 'attention'],
-    failed: ['Draft failed: try again or write it yourself', 'attention'], regen: ['Instructions changed: regenerate the draft', 'attention'],
+    failed: ['Draft failed: try again or write it yourself', 'attention'], late: ['Late work: clear the no-submission record, then draft', 'attention'], regen: ['Instructions changed: regenerate the draft', 'attention'],
     draft: ['Draft the feedback', 'todo'], mslevel: ['Teams recorded · choose a level and review for MySchool', 'ready'], feedbackonly: ['Reviewed · preview Teams; MySchool needs a level', 'ready'], review: ['Read it and mark reviewed', 'todo'],
     rereview: ['Changed since review: review again', 'todo'], post: ['Reviewed · preview posting', 'ready'], done: ['Complete in Teams and MySchool (recorded)', 'done'],
     teamsdone: ['Teams recorded · MySchool next', 'ready'], msdone: ['MySchool recorded · Teams next', 'ready']};
@@ -18,6 +18,7 @@
     if(!i.hasWork) return 'work';
     if(!i.matched) return 'match';
     if(i.duplicate) return 'duplicate';
+    if(i.late) return 'late';
     if(i.draftError) return 'failed';
     if(!i.hasDraft) return 'draft';
     if(i.outdated) return 'regen';
@@ -35,7 +36,7 @@
       duplicate: !!rid && cards.some(o => o !== c && o.dataset.rid === rid),
       hasDraft: !!out && !out.classList.contains('err'), draftError: !!out && out.classList.contains('err'),
       outdated: c.classList.contains('outdated'), level: c.querySelector('.level').value, reviewed: ok, changed: !!a && !ok,
-      teamsStatus: c.dataset.tstatus || '', postedTeams: ok && fresh('teams'), postedMyschool: ok && fresh('myschool')};
+      late: !!(ws.lateWork && ws.lateWork(c)), teamsStatus: c.dataset.tstatus || '', postedTeams: ok && fresh('teams'), postedMyschool: ok && fresh('myschool')};
   }
 
   const box = make('div', 'card overview'); box.hidden = false;

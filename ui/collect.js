@@ -74,9 +74,12 @@
       if(!nm) { msg.textContent = 'Type the student’s name first.'; name.focus(); return; }
       const pl = plan(nm, pg.text);
       if(pl.kind === 'many') { msg.textContent = 'There are ' + pl.n + ' cards for ' + nm + '. Remove the extra cards first, so the page goes to the right one.'; return; }
-      if(pl.kind === 'replace' && !confirm('There is already a card for ' + nm + ' with different work. Replace that work with this page? Its feedback stays on the card, but it will need checking again.')) return;
-      let c = pl.card, how = pl.kind === 'same' ? nm + '\u2019s card already holds this page: nothing changed.' : pl.kind === 'fill' ? 'Filled the empty card for ' + nm + '.' : pl.kind === 'replace' ? 'Replaced the work on the card for ' + nm + '.' : 'Added a new card for ' + nm + '.';
+      const late = lateRecord(pl, pg.text);
+      if(late && !confirm(nm + ' has a no-submission record (\u201c' + late.slice(0, 80) + '\u201d), and this page has work on it.' + LATE_TAIL)) return;
+      if(!late && pl.kind === 'replace' && !confirm('There is already a card for ' + nm + ' with different work. Replace that work with this page? Its feedback stays on the card, but it will need checking again.')) return;
+      let c = pl.card, how = late ? 'Added late work for ' + nm + ' and cleared the no-submission record: draft feedback from the work.' : pl.kind === 'same' ? nm + '\u2019s card already holds this page: nothing changed.' : pl.kind === 'fill' ? 'Filled the empty card for ' + nm + '.' : pl.kind === 'replace' ? 'Replaced the work on the card for ' + nm + '.' : 'Added a new card for ' + nm + '.';
       if(!c) c = window.addStudent(nm, pg.text || ''); else if(pl.kind !== 'same') c.querySelector('.work').value = pg.text || '';
+      if(late) clearLate(c);
       c.querySelector('.work').dispatchEvent(new Event('input', {bubbles: true}));
       if(typeof applyTeams === 'function' && typeof TEAMS !== 'undefined' && TEAMS) applyTeams();
       try { await postJSON('/api/jobs/' + jobId + '/delivered', {keys: ['collect']}); } catch(e) { /* the card is made either way */ }
@@ -106,6 +109,17 @@
     const w = found[0].querySelector('.work').value;
     return {kind: !w.trim() ? 'fill' : sameText(w, text) ? 'same' : 'replace', card: found[0]};
   }
+  // A card that recorded "no submission" and now gets a page with answers on it: late work. Its no-submission note, level,
+  // feedback and comment are out of date, so adding the page clears them (after asking). A page that is still only the blank
+  // template keeps the record.
+  function lateRecord(pl, text) {
+    if(!pl.card || (pl.kind !== 'fill' && pl.kind !== 'replace')) return '';
+    const n = (pl.card.querySelector('.nosub')?.value || '').trim();
+    if(!n || !String(text || '').trim() || (typeof window.isBlankTemplate === 'function' && window.isBlankTemplate(text))) return '';
+    return n;
+  }
+  const LATE_TAIL = ' Adding it clears that record (note, level, feedback and MySchool comment) so you can draft feedback from the work. Anything already posted to Teams or MySchool stays there until you post again.';
+  function clearLate(c) { if(typeof window.clearNoSubmission === 'function') window.clearNoSubmission(c); else { const n = c.querySelector('.nosub'); if(n) n.value = ''; } }
 
   // ---- several pages: one row per page read, matched to the class list, added only when you tick and confirm
   const rosterLoaded = () => typeof ROSTER !== 'undefined' && ROSTER.length > 0 && typeof window.findStudent === 'function';
@@ -157,20 +171,24 @@
       const plans = chosen.map(x => plan(x.name.value.trim(), x.pg.text));
       const dup = plans.findIndex(p => p.kind === 'many');
       if(dup >= 0) { msg.textContent = 'There are ' + plans[dup].n + ' cards for ' + chosen[dup].name.value.trim() + '. Remove the extra cards first, so the page goes to the right one.'; return; }
-      const swaps = chosen.filter((x, i) => plans[i].kind === 'replace').map(x => x.name.value.trim());
+      const lates = chosen.map((x, i) => lateRecord(plans[i], x.pg.text));
+      const lateNames = chosen.filter((x, i) => lates[i]).map(x => x.name.value.trim());
+      if(lateNames.length && !confirm('These students have a no-submission record, and their new page has work on it: ' + lateNames.join(', ') + '.' + LATE_TAIL)) return;
+      const swaps = chosen.filter((x, i) => plans[i].kind === 'replace' && !lates[i]).map(x => x.name.value.trim());
       if(swaps.length && !confirm('These students already have a card with different work: ' + swaps.join(', ') + '. Replace that work with the new pages? Their feedback stays on the cards, but it will need checking again.')) return;
       const token = generation, done = [];
       for(const [i, x] of chosen.entries()) {
         const nm = x.name.value.trim(), pl = plans[i];
         let c = pl.card;
         if(!c) c = window.addStudent(nm, x.pg.text || ''); else if(pl.kind !== 'same') c.querySelector('.work').value = x.pg.text || '';
+        if(lates[i]) clearLate(c);
         c.querySelector('.work').dispatchEvent(new Event('input', {bubbles: true}));
         if(typeof applyTeams === 'function' && typeof TEAMS !== 'undefined' && TEAMS) applyTeams();
         if(rosterLoaded() && typeof window.matchCard === 'function') window.matchCard(c);
         done.push(x.d.key);
       }
       try { await postJSON('/api/jobs/' + id + '/delivered', {keys: done}); } catch(e) { /* the cards are made either way */ }
-      msg.textContent = `Added ${done.length} card${done.length === 1 ? '' : 's'}. Read each against its page before you rely on it, then save the session.`;
+      msg.textContent = `Added ${done.length} card${done.length === 1 ? '' : 's'}.` + (lateNames.length ? ` Cleared the no-submission record for ${lateNames.length} (late work): draft their feedback from the work.` : '') + ` Read each against its page before you rely on it, then save the session.`;
       if(token !== generation || asgId() !== assignment) return;
       try { const fresh = (await (await fetch('/api/jobs/' + id)).json()).job; if(fresh) return showBatch(id, fresh, assignment); } catch(e) { /* leave it */ }
     };
