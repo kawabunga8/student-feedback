@@ -63,7 +63,8 @@
   const NAMES = {teams:'Teams', myschool:'MySchool'};
   const safeUrl = (kind, v) => { try { const u = new URL(v); return u.protocol === 'https:' && HOSTS[kind].includes(u.hostname) ? u.href : ''; } catch(e) { return ''; } };
   const keep = {get:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-  const linkKey = kind => 'posting-link:' + kind + ':' + (document.getElementById('atitle').value.trim() || 'default');
+  // Remembered per assignment id, not title: assignments in different courses often share a title.
+  const linkKey = kind => 'posting-link:' + kind + ':' + ((document.querySelector('#asg-pick') || {}).value || 'none');
   const posting = make('div','card posting'); delivery.append(posting);
   posting.append(make('h3','','Post reviewed assessments'), make('p','hint','Choose Teams or MySchool below. Each action opens a preview and requires confirmation before writing. Completion is recorded separately for each destination; exports do not post anything.'));
   // "Before you post": what Teams and MySchool posting need, checked up front with a button that fixes each one.
@@ -118,8 +119,9 @@
       h.textContent = v && !safeUrl(kind,v) ? 'That isn\u2019t a ' + NAMES[kind] + ' address, so it won\u2019t be opened.' : help;
       keep.set(linkKey(kind), v); });
   }
-  const loadLinks = () => { for(const k in linkInputs) linkInputs[k].value = keep.get(linkKey(k)); };
-  document.getElementById('atitle').addEventListener('change', loadLinks); loadLinks();
+  let linksFor = null;
+  const loadLinks = () => { linksFor = linkKey('teams'); for(const k in linkInputs) linkInputs[k].value = keep.get(linkKey(k)); };
+  document.getElementById('atitle').addEventListener('change', loadLinks); document.addEventListener('change', e => { if(e.target && e.target.id === 'asg-pick') loadLinks(); }); loadLinks();   // the picker is built later, by assignment.js
   const openSystem = kind => window.open(safeUrl(kind, linkInputs[kind].value.trim()) || DEFAULT[kind], 'feedback-' + kind, 'noopener');
   const postTools = make('div','posting-tools'); posting.append(postTools);
   for(const kind of ['teams','myschool']) { const b = make('button','','Open ' + NAMES[kind]); b.type = 'button'; b.onclick = () => openSystem(kind); postTools.append(b); }
@@ -411,6 +413,7 @@
     save.disabled = !reviewed;
     const toReview = all.filter(reviewable).length; markAll.textContent = toReview ? 'Mark all ' + toReview + ' reviewed' : 'Mark all reviewed'; markAll.disabled = !toReview; unmarkAll.disabled = !reviewed; postAll.disabled = !reviewed;
     pause.disabled = !document.getElementById('go').disabled;
+    if(linksFor !== null && linksFor !== linkKey('teams')) loadLinks();   // another assignment is open: show its own links
     renderPosting();
   }
   // True when the page holds only the teacher's template (title/date header, consent blurb, headings, numbered prompts) and no
