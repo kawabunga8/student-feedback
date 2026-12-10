@@ -30,8 +30,10 @@
   dlg.addEventListener('cancel', e => { if(busy) e.preventDefault(); });
   let rows = [], generation = 0, busy = false, previewJob = '', curJob = '', header = null;
   const ws = () => window.feedbackWorkspace;
+  // The address is remembered per assignment (its id), never by title: several courses share titles (the weekly EarMaster
+  // reflections in Band 10, 11 and 12), and an address borrowed from another course points at the wrong MySchool assignment.
   const urlKey = () => 'myschool-address:' + (aid() || 'none');
-  const remembered = () => keepGet(urlKey()) || keepGet('posting-link:myschool:' + (document.getElementById('atitle')?.value.trim() || 'default'));
+  const remembered = () => aid() ? keepGet(urlKey()) : '';
   const cardOf = id => ws()?.cards().find(c => ws().payload(c).student_id === id);
   const current = id => { const c = cardOf(id); return !!c && ws().valid(c); };
   const alreadySaved = id => { const w = ws(), c = cardOf(id), t = c && (w.posted.get(c) || {}).myschool; return !!t && w.tickMatches(c, 'myschool', t.bound); };
@@ -132,7 +134,7 @@
   async function postToMySchool(ids) {
     const owner = aid(); generation++; busy = false; rows = []; previewJob = ''; header = null; draw();
     excluded.textContent = ''; dlg.showModal(); title.textContent = 'Save to MySchool'; message.textContent = 'Loading reviewed students…';
-    if(!url.value.trim()) url.value = remembered();
+    url.value = remembered();                 // this assignment's own address (or empty): never the last one typed for another
     if(!owner) { message.textContent = 'Open a saved assignment first.'; return; }
     try {
       await flush(); const d = await (await fetch('/api/myschool/approved?assignment=' + encodeURIComponent(owner))).json(); if(d.error) throw Error(d.error);
