@@ -38,6 +38,9 @@ def header_of(state):
     first = (state.get('students') or [{}])[0]
     return {'title': state.get('title', ''), 'course': state.get('course', ''), 'publication': state.get('publication', ''),
             'criteria': [c.get('label', '') for c in first.get('criteria', [])], 'student_names': [s.get('name', '') for s in state.get('students', []) if s.get('name')],       # a blank card is a template, not a student
+            # What MySchool holds now for every student, so the app can notice a save it recorded earlier that is no longer there.
+            'current': [{'name': s['name'], 'key': _norm(s['name']), 'codes': [code_of(c) for c in s.get('criteria', [])], 'comment': s.get('comment', ''),
+                         'status': s.get('status', '')} for s in state.get('students', []) if s.get('name')],
             'read_at': time.time()}
 
 
