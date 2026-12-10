@@ -203,9 +203,12 @@
     if(c.dataset.tstatus === 'Returned') return ['Returned · feedback not verified here', 'soft'];
     return ['Reviewed · preview Teams posting', 'ready'];
   }
+  // A save recorded here that MySchool no longer holds (found on the last MySchool read): the record alone isn't trusted.
+  const msLost = new WeakMap();
   function msChip(c) {
     const s = postState(c, 'myschool'), p = payload(c);
     if(!valid(c)) return ['Not reviewed', 'muted'];
+    if(s.done && !s.stale && msLost.get(c)) return ['Saved ' + hhmm(s.at) + ' · not in MySchool now (' + msLost.get(c) + ')', 'warn'];
     if(s.done && !s.stale) return ['Saved · recorded ' + hhmm(s.at), 'good'];
     if(s.stale) return ['Changed after saving', 'warn'];
     if(!p.myschool_comment.trim()) return ['No comment yet', 'muted'];
@@ -678,7 +681,9 @@
   // Lets the session saver (assignment.js) read and restore this page's state.
   // A verified post records the same "done" tick the teacher would tick by hand: bound to the exact reviewed values.
   const markPosted = (sid, kind, expectedBound) => { const c = cards().find(x => payload(x).student_id === sid); if(!c || !valid(c) || (expectedBound && expectedBound !== JSON.stringify(payload(c)))) return false;
-    const t = posted.get(c) || {}; t[kind] = {bound:JSON.stringify(payload(c)), at:new Date().toISOString()}; posted.set(c, t); refresh(); return true; };
-  window.feedbackWorkspace = {cards, payload, valid, approvals, posted, draftBasis, basisNow, refresh, markPosted, tickMatches, lateWork, clearNoSubmission};
+    const t = posted.get(c) || {}; t[kind] = {bound:JSON.stringify(payload(c)), at:new Date().toISOString()}; posted.set(c, t); if(kind === 'myschool') msLost.delete(c); refresh(); return true; };
+  const setMySchoolLost = (sid, what) => { const c = cards().find(x => payload(x).student_id === sid); if(!c) return; if(what) msLost.set(c, what); else msLost.delete(c); tableSig = ''; refresh(); };
+  const mySchoolLost = c => msLost.get(c) || '';
+  window.feedbackWorkspace = {cards, payload, valid, approvals, posted, draftBasis, basisNow, refresh, markPosted, tickMatches, lateWork, clearNoSubmission, setMySchoolLost, mySchoolLost};
   setInterval(refresh,1000); select(1); refresh();
 })();

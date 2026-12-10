@@ -36,7 +36,32 @@
   const remembered = () => aid() ? keepGet(urlKey()) : '';
   const cardOf = id => ws()?.cards().find(c => ws().payload(c).student_id === id);
   const current = id => { const c = cardOf(id); return !!c && ws().valid(c); };
-  const alreadySaved = id => { const w = ws(), c = cardOf(id), t = c && (w.posted.get(c) || {}).myschool; return !!t && w.tickMatches(c, 'myschool', t.bound); };
+  const recordedSave = id => { const w = ws(), c = cardOf(id), t = c && (w.posted.get(c) || {}).myschool; return !!t && w.tickMatches(c, 'myschool', t.bound); };
+  const alreadySaved = id => recordedSave(id) && !ws().mySchoolLost?.(cardOf(id));     // a save MySchool no longer holds is offered again
+  // After any MySchool read: every student with a save recorded here is checked against what MySchool holds now. A mark can be
+  // cleared in MySchool after SF verified it (by hand, or by a change to the assignment), and the record alone would hide that.
+  const LEVEL = {Emerging:'EMG', Developing:'DEV', Proficient:'PRF', Extending:'EXT'};
+  const codeOf = l => { const m = /^(Emerging|Developing|Proficient|Extending)(\+?)$/.exec(l || ''); return m ? LEVEL[m[1]] + m[2] : ''; };
+  const normName = n => (String(n || '').toLowerCase().match(/[a-z0-9]+/g) || []).sort().join(' ');
+  const flat = t => String(t || '').replace(/\s+/g, ' ').trim();
+  function checkRecordedSaves(h) {
+    const w = ws(); if(!w || !h || !Array.isArray(h.current)) return [];
+    const now = new Map(); h.current.forEach(s => { const k = s.key || normName(s.name); now.set(k, now.has(k) ? null : s); });   // a repeated name can't be judged
+    const lost = [];
+    w.cards().forEach(c => {
+      const p = w.payload(c); if(!p.student_id) return;
+      if(!recordedSave(p.student_id)) { w.setMySchoolLost?.(p.student_id, ''); return; }
+      const s = now.get(normName(p.name)); if(!s) return;                     // not found under this name: nothing to judge
+      const codes = (s.codes || []).filter(Boolean), want = codeOf(p.level);
+      const levelGone = !codes.length || (s.codes.length === 1 && want && codes[0] !== want);
+      const commentGone = flat(s.comment) !== flat(p.myschool_comment);
+      if(!levelGone && !commentGone) { w.setMySchoolLost?.(p.student_id, ''); return; }
+      const what = 'MySchool shows ' + (codes.length ? codes.join(', ') : 'ungraded') + (commentGone ? (flat(s.comment) ? ', a different comment' : ', no comment') : '');
+      w.setMySchoolLost?.(p.student_id, what); lost.push(p.name + ' (' + what + ')');
+    });
+    return lost;
+  }
+  window.checkMySchoolSaves = checkRecordedSaves;
   const ready = () => rows.filter(r => r.state === 'ready');
   function draw() {
     table.replaceChildren();
@@ -101,8 +126,30 @@
       const left = rows.filter(r => r.state === 'nolevel');
       if(rows.some(r => r.needsLevels)) left.forEach(r => { r.needsLevels = true; });   // several criteria: levels can be typed here
       const bad = rows.filter(r => r.state === 'error').length;
-      message.textContent = ready().length + ' ready to save' + (bad ? ' · ' + bad + ' need attention (⚠, not saved)' : '') + (left.length ? ' · ' + left.length + ' left out with no level' : '') + '. Nothing was changed in MySchool.';
+      const lost = checkRecordedSaves(header);
+      message.textContent = ready().length + ' ready to save' + (bad ? ' · ' + bad + ' need attention (⚠, not saved)' : '') + (left.length ? ' · ' + left.length + ' left out with no level' : '') + '. Nothing was changed in MySchool.' +
+        (lost.length ? ' ⚠ Recorded as saved here, but no longer in MySchool: ' + lost.join('; ') + '. Their marks were changed or cleared in MySchool after SF verified them. ' + (lost.length === 1 ? 'It is' : 'They are') + ' offered again the next time you open Save to MySchool.' : '');
     } catch(e) { message.textContent = e.message; rows.forEach(r => { if(r.state === 'working') { r.state = 'error'; r.error = e.message; } }); }
+    finally { busy = false; draw(); }
+  }
+  // Read-only: what MySchool holds now, compared with the saves recorded here. Lost saves can then be saved again from here.
+  async function checkOnly(owner) {
+    const token = ++generation; busy = true; header = null; message.textContent = 'No new student to save. Checking that the saves recorded here are still in MySchool…'; draw();
+    try {
+      const d = await post({type:'myschool_batch', op:'read', assignment:owner, url:url.value.trim()});
+      if(d.error) throw Error(d.error); curJob = d.job.id;
+      await follow(d.job.id, owner, token, (it, res) => { if(it.key === '@assignment' && it.state === 'done' && res) header = res; });
+      if(!header) throw Error('MySchool could not be read. Nothing was changed.');
+      keepSet(urlKey(), url.value.trim());
+      const lost = checkRecordedSaves(header);
+      busy = false; draw();
+      if(!lost.length) { message.textContent = 'No new student to save. Every save recorded here is still in MySchool. Nothing was changed.'; return; }
+      message.textContent = '⚠ Recorded as saved here, but no longer in MySchool: ' + lost.join('; ') + '. Their marks were changed or cleared in MySchool after SF verified them. Nothing was changed.';
+      const ids = ws().cards().filter(c => ws().mySchoolLost?.(c)).map(c => ws().payload(c).student_id);
+      const redo = el('button', 'Preview saving ' + (ids.length === 1 ? 'it' : 'them') + ' again'); redo.type = 'button';
+      redo.onclick = () => { redo.remove(); postToMySchool(ids); };
+      message.append(document.createTextNode(' '), redo);
+    } catch(e) { message.textContent = e.message; }
     finally { busy = false; draw(); }
   }
   async function saveAll() {
@@ -146,7 +193,10 @@
         levelsInput.placeholder = 'One level per criterion, in order (e.g. PRF, EXT+)'; levelsInput.onchange = () => { const r = rows.find(x => x.levelsInput === levelsInput); if(r && r.state !== 'saved') { r.state = ''; r.error = ''; confirm.checked = false; draw(); } };
         return {id:s.student_id, name:s.name, level:s.level, levelsInput, state:'', error:'', preview:null, needsLevels:false, bound:''}; });
       title.textContent = rows.length === 1 ? 'Save to MySchool — ' + rows[0].name : 'Save to MySchool — ' + rows.length + ' students';
-      if(!rows.length) { message.textContent = 'No reviewed student to save. Review and save first.'; draw(); return; }
+      if(!rows.length) {
+        if(!url.value.trim()) { message.textContent = 'No reviewed student to save. Review and save first.'; draw(); return; }
+        return checkOnly(owner);           // nothing new to save: still check that the saves recorded here are in MySchool
+      }
       draw();
       if(url.value.trim()) readMySchool(); else message.textContent = 'Paste the MySchool assignment’s Assessment address, then click Read MySchool. It is remembered for this assignment.';
     } catch(e) { message.textContent = e.message; }
