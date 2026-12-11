@@ -6,7 +6,7 @@ function setup(){
  const reads=[],writes=[];
  const c=vm.createContext({record:{id:'A'},sess:{},sessionGeneration:0,cards:[],sessNote:{replaceChildren(){}},
   getJSON:url=>new Promise(resolve=>reads.push({url,resolve})),postJSON:(url,body)=>new Promise(resolve=>writes.push({body,resolve})),
-  collect:()=>c.cards,restoreStudents:list=>c.cards=list,clearCards:()=>c.cards=[],renderSess(){},showSessionConflict(){throw Error('stale conflict shown')},ws:{refresh(){}},sleep:async()=>{}});
+  collect:()=>c.cards,restoreStudents:list=>c.cards=list,clearCards:()=>c.cards=[],renderSess(){},renderFolderWarn(){},showSessionConflict(){throw Error('stale conflict shown')},ws:{refresh(){}},sleep:async()=>{}});
  vm.runInContext(source.split('\n').find(l=>l.includes('const ownsSession ='))+'\n'+functions,c);
  return {c,reads,writes};
 }
