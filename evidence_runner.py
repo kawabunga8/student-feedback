@@ -35,6 +35,7 @@ class Runner:
         self._lock = threading.Lock()
         self._status = {}          # assignment id -> status dict
         self._running = None       # assignment id currently running
+        self._token = None         # the current run's token: only that run may mark the runner free
 
     @staticmethod
     def _default_command(site, out):
@@ -54,16 +55,21 @@ class Runner:
             if os.environ.get("SF_FORBID_BROWSER"):
                 self._status[aid] = {"state": "error", "kind": "setup", "message": "Browser use is switched off (SF_FORBID_BROWSER is set)."}
                 return dict(self._status[aid])
-            self._running = aid
+            token = object()
+            self._running, self._token = aid, token
             self._status[aid] = {"state": "running", "message": "Opening the team site in Chrome. If it asks you to sign in, do that in the Chrome window."}
-        threading.Thread(target=self._work, args=(aid, site, Path(folder), title, roster_fn), daemon=True).start()
+        threading.Thread(target=self._work, args=(token, aid, site, Path(folder), title, roster_fn), daemon=True).start()
         return self.status(aid)
 
-    def _set(self, aid, **kw):
+    def _finish(self, token, aid, **kw):
+        """A run's final status and 'the runner is free' change together, so no one sees a finished run that still
+        blocks a new one; and a run only frees the runner if it still owns it."""
         with self._lock:
             self._status[aid] = _clean_status(**kw)
+            if self._token is token:
+                self._running = self._token = None
 
-    def _work(self, aid, site, folder, title, roster_fn):
+    def _work(self, token, aid, site, folder, title, roster_fn):
         entries_path = None
         try:
             fd, entries_path = tempfile.mkstemp(prefix="sf-entries-", suffix=".json")
@@ -72,7 +78,7 @@ class Runner:
             try:
                 proc = subprocess.run(self.command(site, entries_path), capture_output=True, text=True, timeout=self.timeout)
             except subprocess.TimeoutExpired:
-                return self._set(aid, state="error", kind="error", message="The listing took too long and was stopped.")
+                return self._finish(token, aid, state="error", kind="error", message="The listing took too long and was stopped.")
             line = next((l for l in reversed((proc.stdout or "").splitlines()) if l.strip().startswith("{")), "")
             try:
                 out = json.loads(line)
@@ -80,25 +86,26 @@ class Runner:
                 out = {}
             if proc.returncode != 0 or not out.get("ok"):
                 kind = str(out.get("kind") or "error")
-                return self._set(aid, state="error", kind=kind, message=MESSAGES.get(kind) or "The listing didn't finish. Nothing was saved.")
+                return self._finish(token, aid, state="error", kind=kind, message=MESSAGES.get(kind) or "The listing didn't finish. Nothing was saved.")
             entries = json.loads(Path(entries_path).read_text(encoding="utf-8"))
             try:
                 roster = roster_fn()
             except Exception as e:
-                return self._set(aid, state="error", kind="roster", message=f"Couldn't get the class list from Course Hub: {str(e)[:120]}")
+                return self._finish(token, aid, state="error", kind="roster", message=f"Couldn't get the class list from Course Hub: {str(e)[:120]}")
             res = E.build(entries, roster, title)
             tmp = folder / "evidence.json.tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"students": res["students"]}, f, indent=1, ensure_ascii=False)
             os.replace(tmp, folder / "evidence.json")
-            self._set(aid, state="done", counts=E.counts(res),
-                      message="Evidence list saved. File names and links are shown only to you, on this computer.")
+            self._finish(token, aid, state="done", counts=E.counts(res),
+                         message="Evidence list saved. File names and links are shown only to you, on this computer.")
         except Exception as e:
-            self._set(aid, state="error", kind="error", message=f"The listing failed ({type(e).__name__}). Nothing was saved.")
+            self._finish(token, aid, state="error", kind="error", message=f"The listing failed ({type(e).__name__}). Nothing was saved.")
         finally:
             if entries_path:
                 try: os.unlink(entries_path)
                 except OSError: pass
-            with self._lock:
-                self._running = None
+            with self._lock:               # a run that ended without a status (it can't, but never leave the runner stuck)
+                if self._token is token:
+                    self._running = self._token = None
