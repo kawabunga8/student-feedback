@@ -206,11 +206,11 @@ with sync_playwright() as p:
     check("  student preview has criteria and submission", "Success criteria:\n- Five or more HMW questions" in preview and 'Class Notebook → Homework → "Task 2: Define and Ideate"' in preview, preview[:400])
     check("  teacher text kept out of the student preview", "SECRET" not in preview and "Names a specific client need" not in preview and "MySchool" not in preview.replace("recorded in MySchool", ""))
     check("  brief holds teacher-only notes", "SECRET-NOTE" in brief and "Names a specific client need" in brief and "Name the level" in brief)
-    # Microsoft Forms quiz as the submission type (saves the setup only; importing responses isn't built)
+    # Microsoft Forms as the submission type: the responses come in as a CSV saved in the assignment's CSV folder
     vis = lambda lab: pg.locator(".design .d-field", has=pg.locator("label", has_text=lab)).first.is_visible()
     d("Students submit").select_option("forms"); time.sleep(0.4)
     fprev = pg.text_content(".d-prev-ins")
-    check("  Forms: notebook and file fields are hidden, the Forms note is shown", not vis("Notebook section") and not vis("Notebook page title") and not vis("Required files") and "Forms response import is not built" in pg.locator(".design").inner_text())
+    check("  Forms: notebook and file fields are hidden, the CSV folder note is shown", not vis("Notebook section") and not vis("Notebook page title") and not vis("Required files") and pg.locator(".csv-folder-note").is_visible() and "CSV folder" in pg.locator(".csv-folder-note").inner_text())
     check("  Forms: the student preview points to the quiz and has no notebook or file instructions", "Microsoft Forms quiz" in fprev and "Class Notebook" not in fprev and "attach your work" not in fprev, fprev[-300:])
     check("  Forms: the completion wording changes to the Forms default", "click Submit in Microsoft Forms" in d("How students show they").input_value(), d("How students show they").input_value())
     d("Students submit").select_option("both"); time.sleep(0.3)
