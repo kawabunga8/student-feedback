@@ -14,10 +14,13 @@
   const open = make('button', '', 'Collect from OneNote…');
   open.id = 'collect-open'; open.type = 'button';
   open.title = 'Read one typed OneNote page (read-only) and add it as a student card.';
-  host.append(open);
+  const csvDlgBtn = make('button', '', 'Collect from Forms / SharePoint CSV\u2026');
+  csvDlgBtn.id = 'collect-csv-dialog'; csvDlgBtn.type = 'button';
+  csvDlgBtn.title = 'Read Microsoft Forms or SharePoint responses saved as CSV in this assignment\u2019s CSV folder.';
+  host.append(make('p', 'hint', 'Microsoft Forms / SharePoint submissions: download the responses as a CSV into this assignment\u2019s CSV folder, then click \u201cCollect from Forms / SharePoint CSV\u2026\u201d.'), open, csvDlgBtn);
 
-  const dlg = make('dialog', 'teams-dialog collect-dialog'); dlg.setAttribute('aria-label', 'Collect from OneNote');
-  dlg.append(make('h3', '', 'Collect from OneNote'));
+  const dlg = make('dialog', 'teams-dialog collect-dialog'); dlg.setAttribute('aria-label', 'Collect student work');
+  dlg.append(make('h3', '', 'Collect student work'));
   dlg.append(make('p', 'status', 'Reads typed OneNote pages, read-only. Open each student’s page in OneNote, copy its address from the browser, and paste it here: one address per line, up to 40 pages for a class. The app only opens and scrolls the page: it never types, clicks buttons or changes anything.'));
   const urlIn = make('textarea', 'collect-url'); urlIn.rows = 3; urlIn.placeholder = 'Page address (https://….sharepoint.com/…/Doc.aspx?…), one per line'; urlIn.setAttribute('aria-label', 'OneNote page address');
   const bar = make('div', 'teams-actions');
@@ -37,7 +40,16 @@
   const ttIn = make('textarea', 'collect-titles'); ttIn.rows = 3; ttIn.placeholder = 'Page titles to try, one per line (leave empty: made from the assignment title, e.g. \u201cStage 3 - Prototype & Test\u201d)'; ttIn.setAttribute('aria-label', 'Page titles to try');
   const clsBtn = make('button', 'primary collect-class-read', 'Collect whole class'); clsBtn.type = 'button';
   clsBox.append(nbIn, ttIn, clsBtn);
-  dlg.append(urlIn, bar, clsBox, act, prev, foot);
+  // ---- Microsoft Forms / SharePoint: the responses are downloaded as a table into this assignment's own csv folder
+  const csvBox = make('div', 'collect-csv');
+  csvBox.append(make('p', 'status', 'Or read Microsoft Forms / SharePoint responses: download them as a CSV (Forms can also give .xlsx) into this assignment\u2019s CSV folder, then read the folder. Each row is matched to the class list; rows that don\u2019t match are flagged, not guessed.'));
+  const csvPath = make('div', 'status collect-csv-path'); csvPath.style.wordBreak = 'break-all';
+  const csvFiles = make('div', 'status collect-csv-files');
+  const csvOpen = make('button', 'collect-csv-open', 'Open CSV folder'); csvOpen.type = 'button';
+  const csvBtn = make('button', 'primary collect-csv-read', 'Read CSV folder'); csvBtn.type = 'button';
+  const csvBar = make('div', 'teams-actions'); csvBar.append(csvOpen, csvBtn);
+  csvBox.append(csvPath, csvFiles, csvBar);
+  dlg.append(urlIn, bar, clsBox, csvBox, act, prev, foot);
   document.body.append(dlg);
 
   let generation = 0;
@@ -133,10 +145,16 @@
   async function showBatch(id, j, assignment) {
     if(asgId() !== assignment) return;
     const got = (j.drafts || []).filter(d => d.collect), failed = (j.items || []).filter(i => i.state === 'failed');
+    const isCsv = j.type === 'csv_collect', noun = isCsv ? 'response' : 'page';
     const pageNo = key => (/^p(\d+)$/.exec(key) || [])[1] || key;
     current = {jobId: id, batch: true, assignment}; prev.replaceChildren(); prev.hidden = false; act.replaceChildren();
     const doneBefore = (j.items || []).filter(i => i.state === 'done' && i.delivered).length;
-    prev.append(make('p', 'status', `${got.length} page${got.length === 1 ? '' : 's'} read and waiting` + (doneBefore ? `, ${doneBefore} already added` : '') + (failed.length ? `, ${failed.length} ${failed.every(f => /^s\d+$/.test(f.key)) ? 'with no matching page (not submitted, or titled differently)' : 'could not be read'}` : '') + '. Tick the pages to add; each name must match the class list.'));
+    prev.append(make('p', 'status', `${got.length} ${noun}${got.length === 1 ? '' : 's'} read and waiting` + (doneBefore ? `, ${doneBefore} already added` : '') + (failed.length ? `, ${failed.length} ${failed.every(f => /^s\d+$/.test(f.key)) ? 'with no matching page (not submitted, or titled differently)' : 'could not be read'}` : '') + `. Tick the ${noun}s to add; each name must match the class list.`));
+    if(isCsv) {
+      const flagged = got.filter(d => !d.collect.match).length;
+      if(flagged) prev.append(make('p', 'status warn collect-flagged', `${flagged} ${noun}${flagged === 1 ? ' is' : 's are'} flagged: not matched to the class list. They are left unticked; type the right name to add one.`));
+      [...new Set(got.flatMap(d => d.collect.file_notes || []))].forEach(n => prev.append(make('p', 'status collect-file-note', n)));
+    }
     failed.forEach(f => prev.append(make('p', 'status collect-failed', /^s\d+$/.test(f.key) ? f.error : 'Page ' + pageNo(f.key) + ' was not collected: ' + f.error)));
     const rows = got.map(d => {
       const res = d.collect, src = res.source || {}, pg = res.page || {};
@@ -145,18 +163,19 @@
       const name = make('input', 'collect-bname'); name.value = src.student_hint || ''; name.setAttribute('aria-label', 'Student name for page ' + pageNo(d.key));
       const note = make('div', 'teams-now'); const meta = make('div', 'teams-now');
       const counts = res.non_text_counts || {}, kinds = Object.keys(counts);
-      meta.textContent = `${/^s\d+$/.test(d.key) ? 'OneNote page \u201c' + (res.title || src.page || 'untitled') + '\u201d' : 'Page ' + pageNo(d.key)}: ${(pg.chars || 0).toLocaleString()} characters. UNVERIFIED completeness.` + (kinds.length ? ' Not read: ' + kinds.map(k => counts[k] + ' ' + k).join(', ') + '.' : ' Handwriting may be missing.');
+      if(res.kind === 'csv') meta.textContent = 'From ' + (src.files || []).map(f => (f.source === 'forms' ? 'Forms' : 'SharePoint') + ' export \u201c' + f.file + '\u201d').join(' and ') + `: ${(pg.chars || 0).toLocaleString()} characters.` + (res.match ? '' : ' Flagged: ' + (res.reason || 'no class-list match') + '.') + (res.points ? ' Forms auto-score: ' + res.points + ' (not a level, not sent to the model).' : '');
+      else meta.textContent = `${/^s\d+$/.test(d.key) ? 'OneNote page \u201c' + (res.title || src.page || 'untitled') + '\u201d' : 'Page ' + pageNo(d.key)}: ${(pg.chars || 0).toLocaleString()} characters. UNVERIFIED completeness.` + (kinds.length ? ' Not read: ' + kinds.map(k => counts[k] + ' ' + k).join(', ') + '.' : ' Handwriting may be missing.');
       const full = make('div', 'teams-full'); full.textContent = pg.text || ''; full.style.display = 'none'; full.style.whiteSpace = 'pre-wrap';
       const tog = make('button', 'linkish', 'Show text'); tog.type = 'button';
       tog.onclick = () => { const shut = full.style.display === 'none'; full.style.display = shut ? 'block' : 'none'; tog.textContent = shut ? 'Hide text' : 'Show text'; };
       const upd = () => { const m = matchNote(name.value); note.textContent = m.text; note.className = 'teams-now' + (m.ok ? '' : ' warn'); return m; };
-      cb.checked = upd().ok; name.addEventListener('input', () => { cb.checked = upd().ok && cb.checked; upd(); });
+      cb.checked = upd().ok && (res.kind !== 'csv' || !!res.match); name.addEventListener('input', () => { cb.checked = upd().ok && cb.checked; upd(); });
       const mid = make('div'); mid.append(name, note, meta, tog, full);
       r.append(cb, mid); prev.append(r);
       return {d, cb, name, pg};
     });
     if(!rows.length) { msg.textContent = failed.length ? 'No page could be read. Nothing was collected.' : 'Nothing left to add.'; return; }
-    const add = make('button', 'primary collect-add', 'Add ticked pages as student cards'); add.type = 'button';
+    const add = make('button', 'primary collect-add', `Add ticked ${noun}s as student cards`); add.type = 'button';
     add.onclick = async () => {
       if(asgId() !== assignment) { resetPreview(); return; }
       const chosen = rows.filter(x => x.cb.checked);
@@ -188,7 +207,7 @@
         done.push(x.d.key);
       }
       try { await postJSON('/api/jobs/' + id + '/delivered', {keys: done}); } catch(e) { /* the cards are made either way */ }
-      msg.textContent = `Added ${done.length} card${done.length === 1 ? '' : 's'}.` + (lateNames.length ? ` Cleared the no-submission record for ${lateNames.length} (late work): draft their feedback from the work.` : '') + ` Read each against its page before you rely on it, then save the session.`;
+      msg.textContent = `Added ${done.length} card${done.length === 1 ? '' : 's'}.` + (lateNames.length ? ` Cleared the no-submission record for ${lateNames.length} (late work): draft their feedback from the work.` : '') + ` Read each against its ${isCsv ? 'response' : 'page'} before you rely on it, then save the session.`;
       if(token !== generation || asgId() !== assignment) return;
       try { const fresh = (await (await fetch('/api/jobs/' + id)).json()).job; if(fresh) return showBatch(id, fresh, assignment); } catch(e) { /* leave it */ }
     };
@@ -203,7 +222,7 @@
       let j; try { j = (await (await fetch('/api/jobs/' + id)).json()).job; } catch(e) { await sleep(2000); continue; }
       if(token !== generation || asgId() !== assignment) return;
       if(!j) { msg.textContent = 'The app lost track of that job.'; return stop(); }
-      if(j.state === 'queued' || j.state === 'running') { msg.textContent = 'Reading the page… a Chrome window opens for this. If it asks you to sign in, do that there.'; await sleep(1500); continue; }
+      if(j.state === 'queued' || j.state === 'running') { msg.textContent = j.type === 'csv_collect' ? 'Reading the CSV folder\u2026' : 'Reading the page… a Chrome window opens for this. If it asks you to sign in, do that there.'; await sleep(j.type === 'csv_collect' ? 400 : 1500); continue; }
       if(['waiting_for_sign_in', 'failed', 'interrupted'].includes(j.state)) {
         msg.textContent = (j.state === 'waiting_for_sign_in' ? 'Waiting for you to sign in. ' : j.state === 'failed' ? 'Couldn’t read the page: ' : 'Interrupted. ') + (j.error || '');
         const again = make('button', '', j.state === 'waiting_for_sign_in' ? 'I’ve signed in: resume' : 'Try again'); again.type = 'button';
@@ -214,6 +233,7 @@
       }
       if(j.state === 'cancelled') { msg.textContent = 'Cancelled.'; return stop(); }
       stop();
+      if(j.type === 'csv_collect') { msg.textContent = 'Read the CSV folder.'; return showBatch(id, j, assignment); }
       if((j.items || []).length > 1) return showBatch(id, j, assignment);
       const bad = (j.items || []).find(i => i.state === 'failed');
       if(bad) { msg.textContent = 'The page wasn’t what the reader expected, so nothing was collected: ' + bad.error; return; }
@@ -259,19 +279,52 @@
     follow(d.job.id, aid);
   };
 
+  async function showCsvFolder() {
+    const aid = asgId();
+    if(!aid) { csvPath.textContent = 'Save the assignment first: its CSV folder is inside its own Assessment folder.'; csvFiles.textContent = ''; csvOpen.disabled = csvBtn.disabled = true; return; }
+    csvOpen.disabled = csvBtn.disabled = false;
+    let v; try { v = await (await fetch('/api/csv-folder?assignment=' + aid)).json(); } catch(e) { v = {error: 'Couldn\u2019t reach the app.'}; }
+    if(asgId() !== aid) return;
+    if(v.error) { csvPath.textContent = v.error; csvFiles.textContent = ''; return; }
+    csvPath.textContent = 'CSV folder: ' + v.path + (v.exists ? '' : ' (made when you open it)');
+    csvFiles.textContent = (v.files || []).length ? 'In it: ' + v.files.map(f => f.name).join(', ') : 'No .csv or .xlsx file in it yet.';
+  }
+  csvOpen.onclick = async () => {
+    const aid = asgId(); if(!aid) return;
+    let v; try { v = await postJSON('/api/csv-folder', {assignment: aid}); } catch(e) { v = {error: 'Couldn\u2019t reach the app.'}; }
+    if(v.error) { msg.textContent = v.error; return; }
+    showCsvFolder();
+  };
+  csvBtn.onclick = async () => {
+    if(busy) return;
+    const aid = asgId();
+    if(!aid) { msg.textContent = 'Open or save an assignment first: collected work is kept with the assignment.'; return; }
+    if(!rosterLoaded()) { msg.textContent = 'Load the Course Hub class list first: rows are matched to it.'; return; }
+    const students = ROSTER.map(r => ({id: String(r.id || ''), first: r.first || '', last: r.last || ''})).filter(x => x.id);
+    const token = ++generation;
+    msg.textContent = 'Reading the CSV folder\u2026'; prev.hidden = true; busy = true; readBtn.disabled = true; csvBtn.disabled = true;
+    let d; try { d = await postJSON('/api/jobs', {type: 'csv_collect', assignment: aid, students}); } catch(e) { d = {error: 'Couldn\u2019t reach the app.'}; }
+    csvBtn.disabled = false;
+    if(token !== generation || asgId() !== aid) return;
+    if(d.error) { msg.textContent = d.error; showCsvFolder(); return stop(); }
+    showCsvFolder();
+    follow(d.job.id, aid);
+  };
+
   function resetPreview() {
     generation++; current = null; stop();
     prev.replaceChildren(); prev.hidden = true; act.replaceChildren();
     urlIn.value = ''; msg.textContent = '';
   }
-  const pick = $('#asg-pick'); if(pick) pick.addEventListener('change', resetPreview);
+  const pick = $('#asg-pick'); if(pick) pick.addEventListener('change', () => { resetPreview(); if(dlg.open) showCsvFolder(); });
 
   open.onclick = async () => {
     dlg.showModal();
+    showCsvFolder();
     const aid = asgId(); if(!aid || busy) return;
     try {                                       // pick up a read that finished (or is still running) while this was closed
       const list = (await (await fetch('/api/jobs?assignment=' + aid)).json()).jobs || [];
-      const j = list.find(x => ['onenote_read', 'onenote_class'].includes(x.type) && (['queued', 'running', 'waiting_for_sign_in'].includes(x.state) || (x.items || []).some(i => i.state === 'done' && !i.delivered)));
+      const j = list.find(x => ['onenote_read', 'onenote_class', 'csv_collect'].includes(x.type) && (['queued', 'running', 'waiting_for_sign_in'].includes(x.state) || (x.items || []).some(i => i.state === 'done' && !i.delivered)));
       if(asgId() === aid && j && !current) follow(j.id, aid);
     } catch(e) { /* nothing to pick up */ }
   };
@@ -321,5 +374,6 @@
     followStatuses(d.job.id, aid, token);
   };
   if(pick) pick.addEventListener('change', () => { stGen++; stMsg.textContent = ''; TEAMS = null; applyTeams(); });
-  window.feedbackCollect = {open: () => open.click()};
+  csvDlgBtn.onclick = () => { open.click(); csvBox.scrollIntoView({block: 'nearest'}); };
+  window.feedbackCollect = {open: () => open.click(), openCsv: () => csvDlgBtn.click()};
 })();

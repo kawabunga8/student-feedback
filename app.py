@@ -36,6 +36,7 @@ import teams_post
 import teams_create
 import vision_read    # handwriting / pictures: a local vision model reads one image, text only
 import forms_import    # Microsoft Forms response exports (read-only, local file)
+import csv_submissions  # Forms / SharePoint exports saved in an assignment's csv/ folder (read-only)
 import contextlib
 import onenote_class
 import onenote_read    # one typed OneNote page; the browser part is started in its own process
@@ -1469,6 +1470,88 @@ def enqueue_onenote_class_job(body):
                          [{"key": s["key"], "work_sha": ""} for s in students])
 
 
+def csv_submission(rec):
+    """True when the saved design says students submit through Microsoft Forms and/or SharePoint (work arrives as a table)."""
+    return (((rec.get("design") or {}).get("submission") or {}).get("type")) in csv_submissions.TYPES
+
+
+def csv_folder(aid, create=False):
+    """The assignment's fixed folder for Forms / SharePoint exports: <its Assessment folder>/csv. create=True makes it and
+    pins the Assessment folder in the session index, so renaming the assignment later never moves it."""
+    rec = load_assignment_record(aid)
+    with _save_lock:
+        rel, d = session_folder(aid, rec)
+        f = d / csv_submissions.FOLDER
+        if create:
+            f.mkdir(parents=True, exist_ok=True)
+            idx = _read_json(SESSION_INDEX, {})
+            if idx.get(aid) != rel:
+                idx[aid] = rel
+                _atomic_write_json(SESSION_INDEX, idx)
+    return rec, rel, f
+
+
+def csv_folder_view(aid, create=False):
+    rec, rel, f = csv_folder(aid, create)
+    return {"path": str(f), "rel": rel + "/" + csv_submissions.FOLDER, "exists": f.is_dir(), "submission": csv_submission(rec),
+            "files": csv_submissions.listing(f)}
+
+
+def open_csv_folder(aid):
+    """Make the folder if needed and show it in Finder (this Mac only)."""
+    v = csv_folder_view(aid, create=True)
+    if not os.environ.get("SF_FORBID_BROWSER") and sys.platform == "darwin":
+        subprocess.run(["open", v["path"]], check=False, timeout=10)
+        v["opened"] = True
+    return v
+
+
+def _run_csv_collect_job(queue, job):
+    """The rows were read and matched when the job was queued (the files are local); this records one result per student,
+    in the same shape the OneNote class reader gives, so the Collect dialog shows and imports them the same way."""
+    side = queue.request_of(job)
+    entries = {e["key"]: e for e in side["request"]["entries"]}
+    notes = side["request"].get("notes") or []
+    while not queue.cancel_requested(job["id"]):
+        nxt = queue.next_item(job["id"])
+        if not nxt:
+            break
+        e = entries.get(nxt["key"])
+        if not e:
+            queue.item_finished(job, nxt["idx"], nxt["key"], "failed", error="This row is missing from the job.")
+            continue
+        queue.item_finished(job, nxt["idx"], nxt["key"], "done", result={"collect": {
+            "kind": "csv", "source": {"student_hint": e["name"], "typed_name": e["typed_name"], "files": e["sources"]},
+            "page": {"text": e["work"], "chars": len(e["work"])}, "match": e["match"], "reason": e["reason"],
+            "points": e["points"], "file_notes": notes, "non_text_counts": {}}})
+
+
+def enqueue_csv_collect_job(body):
+    """body: assignment, students [{id, first, last}] (the class list the page has loaded). Reads every .csv/.xlsx in the
+    assignment's csv folder now, matches rows to that class list, and queues one item per student."""
+    if QUEUE is None:
+        raise RuntimeError("The job worker isn't running.")
+    aid = str(body.get("assignment", ""))
+    rec, rel, folder = csv_folder(aid, create=True)
+    roster = [{"id": str(s.get("id", "")), "first": " ".join(str(s.get("first", "")).split()), "last": " ".join(str(s.get("last", "")).split())}
+              for s in (body.get("students") or []) if isinstance(s, dict) and str(s.get("id", "")).strip()][:200]
+    if not roster:
+        raise ValueError("Load the Course Hub class list first: rows are matched to it.")
+    if not csv_submissions.folder_files(folder):
+        raise ValueError(f"There is no .csv or .xlsx file in this assignment's CSV folder yet ({folder}). Download the Forms "
+                         "or SharePoint responses and save the file there, then read the folder again.")
+    if any(j["state"] in ("queued", "running") for j in QUEUE.list_for(aid, 20) if j["type"] == "csv_collect"):
+        raise ValueError("The CSV folder for this assignment is already being read.")
+    got = csv_submissions.read_folder(folder, roster, read_xlsx)
+    notes = got["notes"] + [f"{f['name']}: {n}" for f in got["files"] for n in f["notes"]]
+    if not got["entries"]:
+        raise ValueError("No student answers were found in the CSV folder." + (" " + " ".join(notes) if notes else ""))
+    entries = [{**e, "key": f"r{i + 1}"} for i, e in enumerate(got["entries"])]
+    files = [{k: f[k] for k in ("name", "source", "students")} for f in got["files"]]
+    return QUEUE.enqueue("csv_collect", aid, rel, {"entries": entries, "notes": notes[:40], "files": files},
+                         [{"key": e["key"], "work_sha": e["sha"]} for e in entries])
+
+
 def myschool_approved(aid, student_id):
     rows = [s for s in approved_for_posting(aid, destination="myschool_pilot") if s["student_id"] == student_id]
     if len(rows) != 1:
@@ -2233,7 +2316,7 @@ def start_worker():
             if d == root or not d.is_relative_to(root):
                 raise ValueError("bad folder")
             return d
-        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job, 'teams_chat_inspect':_run_teams_chat_job, 'teams_chat_send':_run_teams_chat_job}, inside, _atomic_write_json, _read_json)
+        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "csv_collect": _run_csv_collect_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job, 'teams_chat_inspect':_run_teams_chat_job, 'teams_chat_send':_run_teams_chat_job}, inside, _atomic_write_json, _read_json)
     QUEUE.start()
     return QUEUE
 
@@ -3204,6 +3287,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"error": "Job not found."})
             except Exception as e:
                 self._send(200, {"error": _errtext(e)})
+        elif self.path.startswith("/api/csv-folder?"):
+            try:
+                aid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("assignment", [""])[0]
+                self._send(200, csv_folder_view(aid))
+            except (ValueError, FileNotFoundError):
+                self._send(200, {"error": "Assignment not found."})
+            except OSError as e:
+                self._send(200, {"error": f"Can't read the CSV folder: {e.strerror or e}"})
         elif self.path.startswith("/api/evidence-listing?"):
             try:
                 aid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("assignment", [""])[0]
@@ -3293,7 +3384,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"students": [{"name": a, "work": b, "feedback": c} for a, b, c in rows]})
             except Exception as e:
                 return self._send(200, {"error": _errtext(e)})
-        if self.path in ("/api/assignments", "/api/assignments/archive", "/api/class-map", "/api/session", "/api/session-move", "/api/observations", "/api/observation-claims", "/api/evidence-listing") or self.path.startswith("/api/jobs"):
+        if self.path in ("/api/assignments", "/api/assignments/archive", "/api/class-map", "/api/session", "/api/session-move", "/api/observations", "/api/observation-claims", "/api/evidence-listing", "/api/csv-folder") or self.path.startswith("/api/jobs"):
             # Saving needs a JSON request from this app's own page: another website can't send one without the
             # browser asking first (a preflight this server never approves), and a stated Origin must be this app.
             origin = self.headers.get("Origin")
@@ -3312,13 +3403,19 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, {"error": "Assignment not found."})
                 if self.path == "/api/assignments":
                     try:
-                        return self._send(200, {"assignment": save_assignment_record(body.get("assignment") or {}, body.get("baseVersion"))})
+                        saved = save_assignment_record(body.get("assignment") or {}, body.get("baseVersion"))
+                        if csv_submission(saved):
+                            try:                    # Forms / SharePoint: its CSV folder exists from the first save
+                                csv_folder(saved["id"], create=True)
+                            except OSError:
+                                pass                # shown (and made) again from the Design step; the save itself stands
+                        return self._send(200, {"assignment": saved})
                     except VersionConflict as c:
                         return self._send(409, {"error": "This assignment was saved somewhere else after this page opened it.",
                                                 "conflict": True, "current": c.current})
                 if self.path.startswith("/api/jobs"):
                     if self.path == "/api/jobs":
-                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "teams_chat": enqueue_teams_chat_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
+                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "csv_collect": enqueue_csv_collect_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "teams_chat": enqueue_teams_chat_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
                         return self._send(200, {"job": _job_view(enqueue(body))})
                     _, _, _, jid, action = self.path.split("/")
                     if not JOB_ID.fullmatch(jid) or QUEUE is None:
@@ -3346,6 +3443,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, observation_claims(body))
                 if self.path == "/api/evidence-listing":
                     return self._send(200, evidence_listing_start(body))
+                if self.path == "/api/csv-folder":
+                    return self._send(200, open_csv_folder(str(body.get("assignment", ""))))
                 if self.path == "/api/session-move":
                     return self._send(200, move_session(str(body.get("assignment", ""))))
                 if self.path == "/api/session":

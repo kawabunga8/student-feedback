@@ -256,6 +256,7 @@
        last.kind === 'title' ? 'Saved as version ' + record.version + '. Name change recorded.' : 'Saved as version ' + record.version + '.') +
       (unsynced ? ' The Design step differs from Setup: use “Use this design in Setup” if feedback should follow the design.' : ''),
       last.kind === 'content' || unsynced);
+    csvShown = ''; showCsvWhere();
     await refreshList(); updateBar(); return record;
   }
   // Saved in another tab or window after this page loaded it: nothing was written. Shingo chooses what happens.
@@ -842,7 +843,7 @@
   // Submission setup
   const sub = card('Submission setup', null, 'student');
   const subGrid = make('div', 'design-grid'); sub.append(subGrid);
-  const dType = bind(field(subGrid, 'Students submit', select([['notebook', 'On a Class Notebook page'], ['teams', 'A file or link in Teams'], ['both', 'Both'], ['forms', 'Microsoft Forms quiz'], ['none', 'Not stated (leave it out)']])),
+  const dType = bind(field(subGrid, 'Students submit', select([['notebook', 'On a Class Notebook page'], ['teams', 'A file or link in Teams'], ['both', 'Both'], ['forms', 'Microsoft Forms (responses downloaded as CSV)'], ['sharepoint', 'SharePoint (list exported as CSV)'], ['forms_sharepoint', 'Microsoft Forms and SharePoint'], ['none', 'Not stated (leave it out)']])),
     () => design.submission.type, v => design.submission.type = v);
   const dSection = bind(field(subGrid, 'Notebook section', input('Homework')), () => design.submission.section, v => design.submission.section = v);
   const dPage = bind(field(subGrid, 'Notebook page title', input('Same as the assignment name'), '(distribute the page so every copy has this title)'),
@@ -850,8 +851,29 @@
   const dFiles = bind(field(subGrid, 'Required files', input('e.g. one PDF, or a link to your project')), () => design.submission.files, v => design.submission.files = v);
   const dCompletion = bind(field(sub, 'How students show they’re done', input("When you're finished, click Turn in in Teams.")), () => design.submission.completion, v => design.submission.completion = v);
 
-  const formsNote = make('p', 'hint', 'Teacher: export quiz responses from Microsoft Forms to Excel. Forms response import is not built yet; selecting this type only saves the submission setup.');
-  sub.append(formsNote);
+  // Forms / SharePoint: the work arrives as a downloaded table, saved in one fixed folder inside this assignment's Assessment folder
+  const CSV_TYPES = ['forms', 'sharepoint', 'forms_sharepoint'];
+  const formsNote = make('div', 'hint csv-folder-note');
+  const csvText = make('p', '', 'Teacher: download the responses as a CSV (Forms: Responses \u2192 Open results in Excel gives an .xlsx, which also works; SharePoint list: Export \u2192 Export to CSV) and save the file in this assignment\u2019s CSV folder. Then, in Collect, click \u201cCollect from Forms / SharePoint CSV\u2026\u201d: each row becomes a student card, and rows that don\u2019t match the class list are flagged.');
+  const csvWhere = make('p', 'status csv-folder-path'); csvWhere.style.wordBreak = 'break-all';
+  const csvOpenBtn = button('Open CSV folder', 'csv-folder-open', async () => {
+    const aid = record && record.id; if(!aid) return;
+    let v; try { v = await (await fetch('/api/csv-folder', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({assignment:aid})})).json(); } catch(e) { v = {error:'Couldn\u2019t reach the app.'}; }
+    csvWhere.textContent = v.error ? v.error : 'CSV folder: ' + v.path;
+  });
+  formsNote.append(csvText, csvWhere, csvOpenBtn); sub.append(formsNote);
+  let csvShown = '';
+  async function showCsvWhere() {
+    const aid = record && record.id;
+    if(formsNote.hidden) return;
+    if(!aid) { csvShown = ''; csvWhere.textContent = 'Save the assignment to get its CSV folder.'; csvOpenBtn.disabled = true; return; }
+    csvOpenBtn.disabled = false;
+    if(csvShown === aid) return;
+    csvShown = aid;
+    let v; try { v = await (await fetch('/api/csv-folder?assignment=' + encodeURIComponent(aid))).json(); } catch(e) { v = {error:'Couldn\u2019t reach the app.'}; }
+    if(!record || record.id !== aid) return;
+    csvWhere.textContent = v.error ? v.error : 'CSV folder: ' + v.path + (v.exists ? '' : ' (made when you save or open it)');
+  }
   dType.addEventListener('change', () => {
     const teamsDone = "When you're finished, click Turn in in Teams.", formsDone = 'Complete the quiz and click Submit in Microsoft Forms.';
     const sub = design.submission;
@@ -889,7 +911,7 @@
     if(!designHasContent(design) || !design.teamsClass || !$('#atitle').value.trim()) {
       setNote('Add a title, student task and intended Teams class first.', true); return;
     }
-    if(design.submission.type === 'forms') { setNote('Forms quizzes need New quiz in Teams. This prototype creates ordinary assignments only.', true); return; }
+    if(['forms', 'forms_sharepoint'].includes(design.submission.type)) { setNote('Forms quizzes need New quiz in Teams. This prototype creates ordinary assignments only.', true); return; }
     useInSetup();
     if(splitRubric($('#rubric').value).instructions !== studentInstructions().trim()) {
       setNote('Use this design in Setup before creating the draft.', true); return;
@@ -970,7 +992,8 @@
     const where = [];
     if(['notebook', 'both'].includes(s.type)) where.push('Class Notebook → ' + (s.section.trim() || 'Homework') + ' → "' + (page || 'the page your teacher sent') + '". Use the page your teacher sent you and keep its title.');
     if(['teams', 'both'].includes(s.type)) where.push('attach your work to this assignment in Teams' + (s.files.trim() ? ' (' + s.files.trim() + ')' : '') + '.');
-    if(s.type === 'forms') where.push('complete the Microsoft Forms quiz linked in this Teams assignment.');
+    if(['forms', 'forms_sharepoint'].includes(s.type)) where.push('complete the Microsoft Forms quiz linked in this Teams assignment.');
+    if(['sharepoint', 'forms_sharepoint'].includes(s.type)) where.push('submit your work in the SharePoint form linked in this Teams assignment.');
     if(where.length) parts.push('Where to submit: ' + where.join(' Also ') + (s.completion.trim() ? '\n' + s.completion.trim() : ''));
     else if(s.completion.trim()) parts.push(s.completion.trim());
     if(crits.length) parts.push('Success criteria:\n' + crits.map(c => '- ' + c.text.trim()).join('\n'));
@@ -1036,7 +1059,7 @@
     focusNote.textContent = long.length ? 'Over 8 words, so drafts can’t be checked for: ' + long.map(x => '“' + x + '”').join(', ') : '';
     dSection.closest('.d-field').hidden = dPage.closest('.d-field').hidden = !['notebook', 'both'].includes(d.submission.type);
     dFiles.closest('.d-field').hidden = !['teams', 'both'].includes(d.submission.type);
-    formsNote.hidden = d.submission.type !== 'forms';
+    formsNote.hidden = !CSV_TYPES.includes(d.submission.type); showCsvWhere();
     dPage.placeholder = $('#atitle').value.trim() || 'Same as the assignment name';
     const setupIns = splitRubric($('#rubric').value).instructions;
     syncNote.textContent = !has ? 'No design yet.' + (setupIns ? ' This assignment’s instructions are in Setup (for example, imported from Teams): start from them, or leave the design empty.' : '')
