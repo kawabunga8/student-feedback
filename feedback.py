@@ -169,8 +169,9 @@ VALUE_WORDS = {  # school value-statement wording by level (Assessment at RCS)
 
 
 def level_line(level, closing=False):
-    """Deterministic one-sentence opening naming the teacher's level ('' if unknown). Kept short on purpose: the feedback
-    itself is about the work, not the scale. Nothing about the next rung or the school's level wording is added."""
+    """Deterministic one-sentence opening naming the teacher's level ('' if unknown). Only added when generate() is called with
+    level_sentence=True: by default feedback describes the work and never names the level. Kept short on purpose: nothing
+    about the next rung or the school's level wording is added."""
     m = re.fullmatch(r"\s*(Emerging|Developing|Proficient|Extending)(\+?)\s*", level or "", flags=re.I)
     if not m:
         return ""
@@ -615,7 +616,7 @@ It contains nothing about how the playing sounded. So:
 """
 
 
-def generate(model, rubric, grade_level, label, work, notes="", level="", term="", length=DEFAULT_LENGTH, title="", assessment=None, check=False, lean=False, closing=False):
+def generate(model, rubric, grade_level, label, work, notes="", level="", term="", length=DEFAULT_LENGTH, title="", assessment=None, check=False, lean=False, closing=False, level_sentence=False):
     assessment = assessment if length != "sentence" else None     # one sentence can't address each criterion
     terms = command_terms(title + "\n" + rubric)
     criteria = rubric_criteria(rubric) if length != "sentence" else []  # one sentence can't cover a checklist
@@ -642,8 +643,8 @@ def generate(model, rubric, grade_level, label, work, notes="", level="", term="
            + "\n".join(f"- {c}" for c in criteria) + "\n\n" if criteria else "")
         + (f"Teacher's private notes about this student (do not quote or reveal):\n{notes.strip()}\n\n" if notes.strip() else "")
         + (f"Teacher's assessment: this work is at the {level.strip()} level. Write feedback consistent with that. "
-           "A sentence naming the level and the school's wording for it is added automatically before your text, so do not "
-           "name the level yourself or repeat it; just give the specific strengths" + (". " if closing else " and next steps. ")
+           "The level is private guidance for you and is recorded separately, so do not name the level or hint at it in the "
+           "feedback; just give the specific strengths" + (". " if closing else " and next steps. ")
            + (f"Do not use these words or phrases to describe the work, because they belong to other levels: "
               f"{', '.join(chr(34) + w + chr(34) for w in avoid_words(level))}. " if avoid_words(level) else "")
            + "Describe the work in plain, level-neutral words instead.\n\n" if level.strip() else "")
@@ -687,7 +688,7 @@ def generate(model, rubric, grade_level, label, work, notes="", level="", term="
         text = sanitize_feedback(reply)
         if length == "detailed":
             text = fix_headings(text, closing)
-        words = wrong_level_words(text, bad) + named_levels(text) + directional_level_words(text)  # the teacher's level is added below, never by the model
+        words = wrong_level_words(text, bad) + named_levels(text) + directional_level_words(text)  # the model never names a level
         invented = invented_terms(text, terms)
         ghost = unsourced_quotes(text, work, rubric, title)
         gaps = uncovered(text, criteria)
@@ -713,7 +714,7 @@ def generate(model, rubric, grade_level, label, work, notes="", level="", term="
         text = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)                  # other bold: keep the words, drop the asterisks
         text = re.sub(r"^\s*[-*\u2022]\s+", "", text, flags=re.M)         # bullets
         text = re.sub(r"\s*\n+\s*", " ", text).strip()
-    lead = level_line(level, closing) if length != "sentence" else ""
+    lead = level_line(level, closing) if level_sentence and length != "sentence" else ""
     if lead:
         text = lead + (" " if length == "paragraph" else "\n\n") + text
     return re.sub(r"\[name\]", display_name(label), text, flags=re.I)
@@ -731,7 +732,8 @@ def main():
     ap.add_argument("--notes", type=Path, help="optional folder of <label>.txt private teacher notes, one per student")
     ap.add_argument("--lean", action="store_true", help="with the check on, send only a one-line assignment aim, not the full rubric (tested: mixed results)")
     ap.add_argument("--no-check", action="store_true", help="skip the pre-draft check of what the work already does")
-    ap.add_argument("--level", default="", help="optional teacher-set level for all work, e.g. 'Developing+'")
+    ap.add_argument("--level", default="", help="optional teacher-set level for all work, e.g. 'Developing+' (guides the draft; not named in it)")
+    ap.add_argument("--level-sentence", action="store_true", help="open each draft with 'This work is at the <level> level.' (needs --level; not used with --length sentence)")
     args = ap.parse_args()
 
     files = sorted(p for p in args.submissions.iterdir() if p.suffix.lower() in {".txt", ".md"})
@@ -748,7 +750,8 @@ def main():
         note_file = args.notes / f"{f.stem}.txt" if args.notes else None
         notes = note_file.read_text(encoding="utf-8") if note_file and note_file.exists() else ""
         text = generate(model, rubric, f"Grade {args.grade}", f.stem, f.read_text(encoding="utf-8"), notes=notes,
-                        level=args.level, length=args.length, check=not args.no_check, lean=args.lean)
+                        level=args.level, length=args.length, check=not args.no_check, lean=args.lean,
+                        level_sentence=args.level_sentence)
         dest = args.out / f"{f.stem}.feedback.md"
         dest.write_text(f"# Feedback: {f.stem}\n\n{text}\n\n---\n_Draft generated locally; teacher reviewed: [ ]_\n", encoding="utf-8")
         print("done")

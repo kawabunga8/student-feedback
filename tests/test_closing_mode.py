@@ -25,7 +25,7 @@ check("  the end-of-term prompt forbids advice and replaces the forward format",
 det = fb.system_prompt("detailed", "Grade 9", closing=True)
 check("  the detailed end-of-term format has Strengths and Not yet shown, and no Next steps or One thing to try heading", "**Not yet shown**" in det and "**Next steps** -" not in det and "**One thing to try** -" not in det)
 
-# 3 the deterministic level sentence loses its forward half
+# 3 the optional level sentence (off by default) is short and has no forward half
 lead_n, lead_c = fb.level_line("Developing"), fb.level_line("Developing", closing=True)
 check("3 the level sentence is one short sentence with no 'To reach X' or scale wording", lead_n == lead_c == "This work is at the Developing level." and fb.level_line("Extending+") == "This work is at the Extending+ level.", lead_n)
 
@@ -62,7 +62,20 @@ try:
     check("6 detailed end-of-term drafts keep both headings", len(seen) == 1 and "**Strengths**" in out and "**Not yet shown**" in out and "Next steps" not in out, out)
     fb.chat = stub([BACK_REPLY]); seen.clear()
     out = fb.generate("m", "Assignment: build an app.", "Grade 9", "student", WORK, level="Developing+", closing=True)
-    check("7 with a teacher level, the opening sentence has no 'To reach' line", out.startswith("This work is at the Developing+ level") and "To reach" not in out, out)
+    asked = seen[0][1]["content"]
+    check("7 with a teacher level, the draft names no level and starts with the work itself", out == BACK_REPLY, out)
+    check("  the model still gets the level as private guidance, and is told not to name it", "this work is at the Developing+ level. Write feedback consistent with that" in asked and "do not name the level" in asked and "added automatically" not in asked)
+    for length, reply, closing_now in (("paragraph", FORWARD_REPLY, False), ("detailed", DET, True), ("sentence", "You built three working screens.", False)):
+        fb.chat = stub([reply]); seen.clear()
+        out = fb.generate("m", "Assignment: build an app.", "Grade 9", "student", WORK, level="Proficient", length=length, closing=closing_now)
+        check(f"  no level sentence by default in a {length} draft", "Proficient" not in out and "This work is at" not in out, out)
+    fb.chat = stub([BACK_REPLY]); seen.clear()
+    out = fb.generate("m", "Assignment: build an app.", "Grade 9", "student", WORK, level="Developing+", closing=True, level_sentence=True)
+    check("  level_sentence=True puts the sentence back, with no 'To reach' line", out == "This work is at the Developing+ level. " + BACK_REPLY, out)
+    fb.chat = stub(["Your app is at the Proficient level."]); seen.clear()
+    try: fb.generate("m", "Assignment: build an app.", "Grade 9", "student", WORK, level="Proficient"); refused = ""
+    except fb.DraftRejected as e: refused = str(e)
+    check("  a model that names the level itself is still refused", len(seen) == 3 and "names a level" in refused, refused)
 finally:
     fb.chat = REAL
 
