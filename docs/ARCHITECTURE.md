@@ -161,9 +161,10 @@ without code changes.
 - **Assessment folder:** one `FirstName_LastName.txt` per student.
   `stage_submissions.py` also writes `_NEEDS_ATTENTION_<name>.txt` for files
   it couldn't match to the class list, and `_MISSING_SUBMISSIONS.txt`.
-- **Drafts:** `feedback.py` writes `<name>.feedback.md`. When a level is set,
-  the draft opens with a fixed sentence, "This work is at the <Level>[+]
-  level: …", which Phase B reads to set the MySchool level.
+- **Drafts:** `feedback.py` writes `<name>.feedback.md`. A level the
+  teacher sets guides the draft but is not named in it; the MySchool level comes
+  from the student's card, not the feedback text. On the command line,
+  `--level-sentence` opens each draft with "This work is at the <Level>[+] level."
 - **Repo:** code, docs, the standards PDFs, and `skills/<name>/SKILL.md`
   copies of the workflow skills (skills are tied to a Claude account; the repo
   copy lets either account use them).
