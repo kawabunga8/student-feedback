@@ -31,25 +31,130 @@ def show_tab(f, page, name):
     tab = f.get_by_role('tab', name=re.compile(name, re.I))
     if tab.count() != 1:
         raise PilotError('The roster has no ' + name + ' tab. Nothing was posted.')
-    if not _selected(tab):
+    # A real click can go through without switching: seen live (2026-12-15) going from an empty 'Returned (0)' tab back to
+    # 'To return', where the roster then stayed on the empty tab and every student read as "not on the roster". So the switch
+    # is checked, and each way of selecting the tab is tried in turn until Teams reports it selected.
+    for attempt in (_mouse_click, _event_click, _key_select):
+        if _selected(tab):
+            break
         try:
-            page.mouse.move(2, 2)                    # a tooltip from the last hover can sit over the tab and swallow the click
-            tab.click(timeout=3000)
+            attempt(tab, page)
         except Exception:
-            tab.dispatch_event('click')              # click the tab itself, past whatever is drawn over it
-        end = time.time() + 8
+            pass
+        end = time.time() + 3
         while time.time() < end and not _selected(tab):
             page.wait_for_timeout(250)
+    if not _selected(tab):
+        raise PilotError('The roster did not switch to its ' + name + ' tab. Nothing was posted. Try again.')
     page.wait_for_timeout(600)
 
 
-def on_tab(f, name, wait_ms):
-    loc = f.get_by_text(name, exact=True)
+def _click(loc, timeout):
+    """Click one element; if a real click can't land, send the click to the element itself. Seen live (2026-12-15): the
+    assignment frame inside Teams can lay out wider than the window, so on a wide roster the student's work link sits past
+    the window's edge and a real click times out ("element is outside of the viewport"). What the click opened is still
+    checked by the caller (the panel must name this student and this submission)."""
     try:
-        loc.wait_for(state='visible', timeout=wait_ms)
-        return True
+        loc.click(timeout=timeout)
     except Exception:
+        loc.dispatch_event('click')
+
+
+def _mouse_click(tab, page):
+    page.mouse.move(2, 2)                            # a tooltip from the last hover can sit over the tab and swallow the click
+    tab.click(timeout=3000)
+
+
+def _event_click(tab, page):
+    tab.dispatch_event('click')                      # click the tab itself, past whatever is drawn over it
+
+
+def _key_select(tab, page):
+    tab.focus()
+    page.keyboard.press('Enter')
+
+
+def on_tab(f, name, wait_ms):
+    """True once this name shows on the roster. A long roster only draws the rows near its scroll position (seen live
+    2026-12-15: 31 of 40 rows drawn), so a name that isn't drawn is looked for by scrolling the list, until wait_ms."""
+    loc = f.get_by_text(name, exact=True)
+    end = time.time() + wait_ms / 1000
+    while True:
+        try:
+            loc.wait_for(state='visible', timeout=1500)
+            return True
+        except Exception:
+            pass
+        if scroll_to_text(f, loc):
+            try:
+                loc.wait_for(state='visible', timeout=3000)
+                return True
+            except Exception:
+                pass
+        if time.time() >= end:
+            return False
+
+
+# Scrolls the roster list: 'top', or 'down' by most of a screen. Reports whether it moved, so a caller knows it reached the end.
+SCROLL_JS = """(where) => {
+    const row = document.querySelector('[role=row]');
+    let e = row && row.parentElement;
+    while (e && e !== document.body && e !== document.documentElement) {
+        const s = getComputedStyle(e);
+        if ((s.overflowY === 'auto' || s.overflowY === 'scroll') && e.scrollHeight > e.clientHeight + 2) break;
+        e = e.parentElement;
+    }
+    if (!e || e === document.body || e === document.documentElement) e = document.scrollingElement || document.documentElement;
+    const before = e.scrollTop;
+    if (where === 'top') e.scrollTop = 0; else e.scrollTop = before + Math.max(200, e.clientHeight * 0.7);
+    return {moved: e.scrollTop !== before, rows: !!row};
+}"""
+
+
+def _scroll(f, where):
+    try:
+        return f.evaluate(SCROLL_JS, where)
+    except Exception:
+        return None
+
+
+def scroll_to_text(f, loc, steps=40):
+    """Scroll the roster from the top until `loc` is drawn. True if it was found; the list is left where it was found."""
+    first = _scroll(f, 'top')
+    if not first or not first.get('rows'):
         return False
+    for _ in range(steps):
+        f.wait_for_timeout(350)
+        if loc.count():
+            return True
+        pos = _scroll(f, 'down')
+        if not pos or not pos.get('moved'):
+            f.wait_for_timeout(350)
+            return loc.count() > 0
+    return False
+
+
+def scrolled_rows(page, s, steps=40):
+    """Every row the roster tab has, gathered by scrolling it from top to bottom: {lowercased name: row}. None if the rows
+    can't be read. Leaves the list at the top."""
+    f, seen = s.frame(), {}
+    if not _scroll(f, 'top'):
+        return None
+    for _ in range(steps):
+        page.wait_for_timeout(400)
+        rows = T.roster_rows(s.text())
+        if rows is None:
+            return None
+        for r in rows:
+            seen.setdefault(r['name'].strip().lower(), r)
+        pos = _scroll(f, 'down')
+        if not pos or not pos.get('moved'):
+            break
+    page.wait_for_timeout(400)
+    for r in T.roster_rows(s.text()) or []:
+        seen.setdefault(r['name'].strip().lower(), r)
+    _scroll(f, 'top')
+    return seen
 
 
 def open_panel(page, f, req, st, first):
@@ -66,7 +171,7 @@ def open_panel(page, f, req, st, first):
     m = re.search(r'/submissions/([0-9a-f-]{36})(?:/|\?|$)', links.get_attribute('href') or '')
     if not m:
         raise PilotError('The student submission identity could not be read. Nothing was posted.')
-    links.click()
+    _click(links, 5000)
     anchor = f.locator('#editorAnchor')
     anchor.wait_for(state='attached', timeout=20000)
     panel = f.get_by_role('dialog').filter(has=anchor)
@@ -90,7 +195,7 @@ def close_panel(page, f):
     btn = f.get_by_role('button', name=re.compile(r'^close( viewer)?$', re.I))     # its accessible name is 'close viewer'
     if btn.count() < 1:
         raise PilotError('The grading panel has no Close button, so the next student cannot be reached. Check Teams.')
-    btn.first.click(timeout=8000)
+    _click(btn.first, 8000)
     f.get_by_role('tab', name=re.compile('To return', re.I)).wait_for(state='visible', timeout=20000)
     page.wait_for_timeout(800)
 
@@ -125,6 +230,13 @@ def tab_names(page, s, name):
         got = T.parse_roster_students(text)
         if got['complete']:
             return {r['name'].strip().lower() for r in got['students']}
+        # A long roster draws only part of its rows. Gather them by scrolling; they count only when the number of different
+        # names adds up exactly to this tab's own label (a repeated name can never add up, so it is never passed over).
+        own, rows = T.tab_count(text, name), T.roster_rows(text)
+        if own and rows:
+            seen = scrolled_rows(page, s)
+            if seen is not None and len(seen) == own:
+                return set(seen)
         # A tab nobody is in (e.g. 'Returned (0)' before anything is returned) prints no column headings at all.
         # It counts as read, and empty, only when that tab's own label says 0 and it stays that way for several reads.
         empty_reads = empty_reads + 1 if empty_tab(text, name, got) else 0
@@ -187,7 +299,9 @@ def one_student(page, f, req, st, mode, ask, known):
         if key in returned:
             return {'student_id': sid, 'skipped': 'Returned in Teams'}
         raise PilotError('The exact student was not found on the Teams roster (class: ' + req['class'] + '). Check the name. Nothing was posted.')
-    if not on_tab(f, st['target_name'], 15000):                      # lists unknown: fall back to looking
+    if not on_tab(f, st['target_name'], 15000):                      # not shown (or lists unknown): look under Returned
+        if to_return is not None and key in to_return:
+            raise PilotError('This student is on the Teams roster, but the To return list did not show them. Nothing was posted. Try again.')
         if in_returned_tab(page, f, st['target_name']):
             return {'student_id': sid, 'skipped': 'Returned in Teams'}
         raise PilotError('The exact student was not found on the Teams roster (class: ' + req['class'] + '). Check the name. Nothing was posted.')
