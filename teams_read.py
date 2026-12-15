@@ -164,6 +164,28 @@ def parse_roster(text):
             "rows_read": rows, "statuses": counts, "unknown_statuses": unknown, "consistent": consistent}
 
 
+def roster_rows(text):
+    """The (name, status) rows the roster text shows right now, without checking them against any count: a long roster
+    only draws the rows near its scroll position, so a caller that scrolls gathers these and checks the total itself.
+    None when the column headings are missing or the rows don't come in groups of three lines."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    try:
+        start = max(i for i, l in enumerate(lines) if l == "Feedback") + 1
+    except ValueError:
+        return None
+    end = next((i for i, l in enumerate(lines) if re.match(r"^\d+ results? found$", l)), len(lines))
+    body = lines[start:end]
+    if len(body) % 3:
+        return None
+    return [{"name": body[k + 1], "status": body[k + 2]} for k in range(0, len(body), 3)]
+
+
+def tab_count(text, name):
+    """The count printed on one roster tab's own label ('To return (40)' -> 40), or None."""
+    return next((int(m.group(1)) for l in (text or "").splitlines()
+                 for m in [re.match(r"^" + re.escape(name) + r" \((\d+)\)$", l.strip(), re.I)] if m), None)
+
+
 def parse_roster_students(text):
     """Per-student status from the roster text: (name, status) read from the same three-line groups as parse_roster.
     Returned only when the rows add up to the page's own 'N results found' line, so a partly loaded list never passes as
@@ -711,12 +733,35 @@ class Session:
         return {"control_names": names[:8], "text_lines": lines}
 
 
+_SCALE = []
+
+
+def screen_scale():
+    """The main screen's pixel scale (2 on a Retina Mac, 1 otherwise). The fixed 1440x900 window has to be emulated at the
+    screen's own scale: since Chrome 159 (Dec 2026), at a mismatched scale the Teams assignment frame lays out at twice its
+    width, so real clicks land in the wrong place (tabs don't switch) or can't reach controls past the window's edge."""
+    if not _SCALE:
+        scale = 1
+        if sys.platform == "darwin":
+            try:
+                import subprocess
+                out = subprocess.run(["osascript", "-l", "JavaScript", "-e",
+                                      'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor'],
+                                     capture_output=True, text=True, timeout=10).stdout.strip()
+                scale = max(1, min(3, int(float(out))))
+            except Exception:
+                scale = 2                                   # Mac screens are Retina; the safer guess
+        _SCALE.append(scale)
+    return _SCALE[0]
+
+
 def _launch(p, headless=False):
     if os.environ.get("SF_FORBID_BROWSER"):      # set by the tests: they must never open a browser profile
         raise ReadError("setup", "Browser use is switched off (SF_FORBID_BROWSER is set).")
     try:
         return p.chromium.launch_persistent_context(str(PROFILE), channel="chrome", headless=headless,
-                                                   viewport={"width": 1440, "height": 900})
+                                                   viewport={"width": 1440, "height": 900},
+                                                   device_scale_factor=screen_scale())
     except Exception as e:
         msg = str(e)
         if "ProcessSingleton" in msg or "profile" in msg.lower() and "in use" in msg.lower():
