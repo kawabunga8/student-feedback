@@ -720,6 +720,14 @@ def generate(model, rubric, grade_level, label, work, notes="", level="", term="
     return re.sub(r"\[name\]", display_name(label), text, flags=re.I)
 
 
+def submission_files(folder):
+    """The student work in a folder: .txt/.md files, leaving out reports the workflow writes (names starting with
+    "_", such as _MISSING_SUBMISSIONS.txt and _NEEDS_ATTENTION_*.txt), hidden files and drafts (*.feedback.md)."""
+    return sorted(p for p in Path(folder).iterdir()
+                  if p.is_file() and p.suffix.lower() in {".txt", ".md"}
+                  and not p.name.startswith(("_", ".")) and not p.name.lower().endswith(".feedback.md"))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("submissions", type=Path, help="folder of .txt/.md student submissions")
@@ -733,28 +741,36 @@ def main():
     ap.add_argument("--lean", action="store_true", help="with the check on, send only a one-line assignment aim, not the full rubric (tested: mixed results)")
     ap.add_argument("--no-check", action="store_true", help="skip the pre-draft check of what the work already does")
     ap.add_argument("--level", default="", help="optional teacher-set level for all work, e.g. 'Developing+' (guides the draft; not named in it)")
+    ap.add_argument("--overwrite", action="store_true", help="replace drafts that already exist in --out (default: keep them and skip that student)")
     ap.add_argument("--level-sentence", action="store_true", help="open each draft with 'This work is at the <level> level.' (needs --level; not used with --length sentence)")
     args = ap.parse_args()
 
-    files = sorted(p for p in args.submissions.iterdir() if p.suffix.lower() in {".txt", ".md"})
+    files = submission_files(args.submissions)
     if not files:
-        sys.exit(f"No .txt or .md files found in {args.submissions}")
+        sys.exit(f"No student .txt or .md files found in {args.submissions}")
 
     rubric = args.rubric.read_text(encoding="utf-8")
     model = pick_model(args.model, args.backend)
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"Using model: {describe(model)}  ({len(files)} submissions)")
 
+    kept = 0
     for i, f in enumerate(files, 1):
+        dest = args.out / f"{f.stem}.feedback.md"
+        if dest.exists() and not args.overwrite:
+            print(f"[{i}/{len(files)}] {f.stem} ... kept the existing draft (use --overwrite to replace it)")
+            kept += 1
+            continue
         print(f"[{i}/{len(files)}] {f.stem} ...", end=" ", flush=True)
         note_file = args.notes / f"{f.stem}.txt" if args.notes else None
         notes = note_file.read_text(encoding="utf-8") if note_file and note_file.exists() else ""
         text = generate(model, rubric, f"Grade {args.grade}", f.stem, f.read_text(encoding="utf-8"), notes=notes,
                         level=args.level, length=args.length, check=not args.no_check, lean=args.lean,
                         level_sentence=args.level_sentence)
-        dest = args.out / f"{f.stem}.feedback.md"
         dest.write_text(f"# Feedback: {f.stem}\n\n{text}\n\n---\n_Draft generated locally; teacher reviewed: [ ]_\n", encoding="utf-8")
         print("done")
+    if kept:
+        print(f"\n{kept} existing draft(s) kept unchanged.")
     print(f"\nDrafts written to {args.out}/ - please review before sharing with students.")
 
 

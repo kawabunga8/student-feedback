@@ -42,12 +42,14 @@ Usage (actually write the Assessment folder):
         --commit
 
 --input is a folder of .txt/.md files, one per student. The filename (minus
-extension, with underscores read as spaces) is matched against the roster by
-fuzzy name match. A file that can't be confidently matched is still staged,
-but as a "_NEEDS_ATTENTION_<original name>.txt" file, with a note inside
-explaining why (no roster match, or an ambiguous match), so Phase A's
-drafting step and Shingo's review both see it clearly rather than it being
-silently skipped or silently mis-matched to the wrong student.
+extension, with underscores read as spaces) is matched against the roster
+exactly: its words must be the student's first and last name, in either order.
+Reports (names starting with "_") and drafts (*.feedback.md) are skipped.
+A file that can't be matched exactly once, a second file for the same student,
+or a file for a student who is already staged with different text is written
+as "_NEEDS_ATTENTION_<original name>.txt" with the reason inside; existing
+student work is never overwritten. The app and feedback.py both ignore "_"
+files, so open the folder to deal with them.
 """
 import argparse
 import datetime as dt
@@ -97,30 +99,23 @@ def match_student(filename_stem, roster):
     """Match a collected file's name to one roster entry.
 
     Returns (student_dict_or_None, reason_if_unmatched).
-    A roster entry's display name is "First Last"; matching is exact after
-    normalization first, then "last name + first initial" as a fallback for
-    files named loosely (e.g. a nickname, or "FirstName_L").
+    A roster entry's display name is "First Last". The name matches only when its words, after normalization, are
+    exactly the student's first and last name words, in either order ("First Last", "First_Last", "Last, First").
+    Anything else (a nickname, an initial, extra words) is flagged for the teacher, never guessed: a looser rule
+    once matched "Alex Wong" to "Adam Ng" because "ng" is inside "wong".
     """
-    target = _norm(filename_stem.replace("_", " "))
+    words = sorted(_norm(filename_stem.replace("_", " ")).split())
     if not roster:
         return None, "no roster available"
+    if not words:
+        return None, "no name"
 
-    exact = [s for s in roster if _norm(f"{s['first']} {s['last']}") == target]
+    exact = [s for s in roster if sorted(_norm(f"{s['first']} {s['last']}").split()) == words]
     if len(exact) == 1:
         return exact[0], None
     if len(exact) > 1:
         return None, "matched more than one roster entry (duplicate name?)"
-
-    # fallback: last name present, and first name's first letter matches
-    loose = [
-        s for s in roster
-        if _norm(s["last"]) and _norm(s["last"]) in target
-        and target.strip() and s["first"][:1].lower() == target.strip()[:1]
-    ]
-    if len(loose) == 1:
-        return loose[0], None
-
-    return None, "no confident roster match"
+    return None, "no confident roster match (the name must be exactly the class-list first and last name)"
 
 
 AUTO_SUFFIX = re.compile(r"\s*\((?:Q\d(?:\s*/\s*Q\d)*|full year)\)\s*$", re.I)
@@ -143,17 +138,69 @@ def staged_path(year, quarter, course, assignment):
     )
 
 
+def is_submission_name(name):
+    """True for a file that can be a student's work: not a report this workflow writes (names starting with "_",
+    such as _MISSING_SUBMISSIONS.txt or _NEEDS_ATTENTION_*.txt) and not a draft (<name>.feedback.md)."""
+    return not name.startswith(("_", ".")) and not name.lower().endswith(".feedback.md")
+
+
+def plan_stage(files, roster, dest):
+    """Decide what staging would write, without writing anything.
+
+    Each file is matched to the roster. A student with more than one file is flagged with all of them (the teacher
+    picks one), never resolved by whichever file sorts last. A student whose work is already staged with different
+    text is flagged rather than overwritten; the same text is reported as unchanged. Returns a dict with matched
+    [(orig, out_name, text)], flagged [(orig, reason, text)], unchanged [(orig, out_name)] and missing [student]."""
+    by_student, flagged, covered = {}, [], set()
+    for f in files:
+        text = f.read_text(encoding="utf-8-sig", errors="replace").strip()
+        if not text:
+            flagged.append((f.name, "file is empty", ""))
+            continue
+        student, reason = match_student(f.stem, roster)
+        if not student:
+            flagged.append((f.name, reason, text))
+            continue
+        covered.add(student["id"])
+        by_student.setdefault(student["id"], (student, []))[1].append((f, text))
+
+    matched, unchanged = [], []
+    for student, items in by_student.values():
+        out_name = f"{student['first']}_{student['last']}.txt"
+        if len(items) > 1:
+            names = ", ".join(f.name for f, _ in items)
+            for f, text in items:
+                flagged.append((f.name, f"more than one file for {out_name} ({names}); keep one and stage again", text))
+            continue
+        f, text = items[0]
+        out = Path(dest) / out_name
+        if out.exists():
+            if out.read_text(encoding="utf-8", errors="replace").strip() == text:
+                unchanged.append((f.name, out_name))
+            else:
+                flagged.append((f.name, f"{out_name} is already staged with different text; not replaced", text))
+            continue
+        matched.append((f.name, out_name, text))
+
+    missing = [s for s in roster if s["id"] not in covered]
+    return {"matched": matched, "flagged": flagged, "unchanged": unchanged, "missing": missing}
+
+
 def stage(course, assignment, quarter, input_dir, year, commit):
     input_dir = Path(input_dir)
     if not input_dir.is_dir():
         sys.exit(f"Input folder not found: {input_dir}")
 
-    files = sorted(
-        f for f in input_dir.iterdir()
-        if f.suffix.lower() in {".txt", ".md"} and not f.name.startswith(".")
-    )
+    files, skipped = [], []
+    for f in sorted(input_dir.iterdir()):
+        if f.suffix.lower() not in {".txt", ".md"} or f.name.startswith("."):
+            continue
+        if not is_submission_name(f.name):
+            skipped.append(f.name)           # a report (_MISSING_..., _NEEDS_ATTENTION_...) or a .feedback.md draft
+            continue
+        files.append(f)
     if not files:
-        sys.exit(f"No .txt/.md files found in {input_dir}")
+        sys.exit(f"No student .txt/.md files found in {input_dir}")
 
     try:
         roster = fetch_roster(course, quarter)
@@ -163,26 +210,8 @@ def stage(course, assignment, quarter, input_dir, year, commit):
         roster_note = f"WARNING: {e} Everything will be flagged for manual review."
 
     dest = staged_path(year, quarter, course, assignment)
-    matched, flagged = [], []
-    covered_ids = set()
-
-    for f in files:
-        text = f.read_text(encoding="utf-8-sig", errors="replace").strip()
-        if not text:
-            flagged.append((f.name, "file is empty"))
-            continue
-        student, reason = match_student(f.stem, roster)
-        if student:
-            covered_ids.add(student["id"])
-            out_name = f"{student['first']}_{student['last']}.txt"
-            matched.append((f.name, out_name, text))
-        else:
-            flagged.append((f.name, reason, text))
-
-    missing = [
-        s for s in roster
-        if s["id"] not in covered_ids
-    ]
+    plan = plan_stage(files, roster, dest)
+    matched, flagged, unchanged, missing = plan["matched"], plan["flagged"], plan["unchanged"], plan["missing"]
 
     # --- report ---
     print(f"\nCourse:      {course}")
@@ -195,10 +224,17 @@ def stage(course, assignment, quarter, input_dir, year, commit):
     print(f"Matched cleanly:    {len(matched)}")
     for orig, out_name, _ in matched:
         print(f"   {orig}  ->  {out_name}")
+    if unchanged:
+        print(f"\nAlready staged, same text (left as is): {len(unchanged)}")
+        for orig, out_name in unchanged:
+            print(f"   {orig}  =  {out_name}")
     print(f"\nFlagged (need attention): {len(flagged)}")
-    for item in flagged:
-        name, reason = item[0], item[1]
+    for name, reason, _ in flagged:
         print(f"   {name}  -  {reason}")
+    if skipped:
+        print(f"\nSkipped (reports and drafts, not student work): {len(skipped)}")
+        for name in skipped:
+            print(f"   {name}")
     print(f"\nOn roster but no submission found: {len(missing)}")
     for s in missing:
         print(f"   {s['first']} {s['last']}")
@@ -210,22 +246,26 @@ def stage(course, assignment, quarter, input_dir, year, commit):
 
     dest.mkdir(parents=True, exist_ok=True)
     for orig, out_name, text in matched:
-        (dest / out_name).write_text(text, encoding="utf-8")
-    for item in flagged:
-        name = item[0]
-        reason = item[1]
-        text = item[2] if len(item) > 2 else ""
-        safe_stem = re.sub(r"[\/:*?\"<>|]", "-", Path(name).stem)
-        flag_path = dest / f"_NEEDS_ATTENTION_{safe_stem}.txt"
-        note = f"[Could not auto-match to roster: {reason}]\n[Original file: {name}]\n\n{text}"
+        out = dest / out_name
+        if out.exists():                     # appeared since planning: never replace a student's work
+            flagged.append((orig, f"{out_name} appeared while staging; not replaced", text))
+            continue
+        out.write_text(text, encoding="utf-8")
+    for name, reason, text in flagged:
+        safe = re.sub(r"[\/:*?\"<>|]", "-", name)
+        flag_path = dest / f"_NEEDS_ATTENTION_{safe}.txt"
+        note = f"[Needs attention: {reason}]\n[Original file: {name}]\n\n{text}"
         flag_path.write_text(note, encoding="utf-8")
+    missing_path = dest / "_MISSING_SUBMISSIONS.txt"
     if missing:
         missing_note = "\n".join(f"- {s['first']} {s['last']}" for s in missing)
-        (dest / "_MISSING_SUBMISSIONS.txt").write_text(
+        missing_path.write_text(
             f"On the roster for {course} but no submission found when this batch was staged "
             f"({dt.date.today().isoformat()}):\n\n{missing_note}\n",
             encoding="utf-8",
         )
+    elif missing_path.exists():
+        missing_path.unlink()                # an older list would name students who have since been staged
 
     print(f"\nDone. Folder ready for Phase A drafting:\n  {dest}")
 

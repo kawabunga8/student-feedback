@@ -45,11 +45,11 @@ def build():
     put("Juniper Quill/Task 2 Define and Ideate/sketch.png", b"\x89PNG fake")
     put("Juniper Quill/Task 20 Prototype/answer.txt", "Not this assignment.")
     put("Orrin Vale/Task 2.txt", "Flat layout work about a lunch tray.")
-    put("O Vale/Task 2.md", "Second folder for the same student.")                  # two folders -> one student
+    put("Vale, Orrin/Task 2.md", "Second folder for the same student.")                  # two folders -> one student
     put("Mira Fenwick/Task 2 draft/a.txt", "draft")
     put("Mira Fenwick/Task 2 final/a.txt", "final")                                    # two candidate folders
-    put("T Ashgrove/Task 2/scan.pdf", pdf("Prototype notes from a PDF"))               # initial + last name
-    put("T Ashgrove/Task 2/blank.pdf", pdf(""))                                        # PDF with no text
+    put("Tobin Ashgrove/Task 2/scan.pdf", pdf("Prototype notes from a PDF"))               # full name, read from a PDF
+    put("Tobin Ashgrove/Task 2/blank.pdf", pdf(""))                                        # PDF with no text
     put("Wren Halloway/Task 2/recording.m4a", b"fake audio")                           # non-text only
     put("Wren Halloway/Task 2/clip.mov", b"fake video")
     put("Pell Dunmore/Task 2/work.txt", "Shared-name student work.")                   # duplicate on the class list
@@ -75,12 +75,12 @@ fl = {f["folder"]: f["reason"] for f in res["flagged"]}
 check("1 nested layout: the matching assignment folder's .docx text is read", "reusable bottle" in by.get("Juniper Quill", {}).get("text", ""), list(by))
 check("2 'Task 2' does not match the 'Task 20' folder", "Not this assignment" not in by.get("Juniper Quill", {}).get("text", ""))
 check("3 flat layout: a file named for the assignment is read", "lunch tray" in str(fl.get("Orrin Vale", "")) + by.get("Orrin Vale", {}).get("text", "") or "Orrin Vale" in fl)
-check("4 two folders matching one student are both flagged, neither picked", "Orrin Vale" in fl and "O Vale" in fl and "Orrin Vale" not in by, fl)
+check("4 two folders matching one student are both flagged, neither picked", "Orrin Vale" in fl and "Vale, Orrin" in fl and "Orrin Vale" not in by, fl)
 check("5 two candidate assignment folders are flagged, not guessed", "more than one folder" in fl.get("Mira Fenwick", ""), fl)
-check("6 initial + last name folder matches the class list", by.get("T Ashgrove", {}).get("student", {}).get("id") == "s4")
-check("7 PDF text is extracted", "Prototype notes from a PDF" in by.get("T Ashgrove", {}).get("text", ""))
+check("6 an initial + last name folder is flagged, not guessed; the full name matches", S.match_student("T Ashgrove", ROSTER)[0] is None and by.get("Tobin Ashgrove", {}).get("student", {}).get("id") == "s4")
+check("7 PDF text is extracted", "Prototype notes from a PDF" in by.get("Tobin Ashgrove", {}).get("text", ""))
 unread = {u["folder"]: u["files"] for u in res["unreadable"]}
-check("8 a PDF with no text is reported unreadable, not staged as empty work", any(n == "blank.pdf" for n, _ in unread.get("T Ashgrove", [])), unread)
+check("8 a PDF with no text is reported unreadable, not staged as empty work", any(n == "blank.pdf" for n, _ in unread.get("Tobin Ashgrove", [])), unread)
 nt = {n["folder"]: n for n in res["non_text"]}
 check("9 audio and video are listed by kind, not read", sorted(f["kind"] for f in nt.get("Wren Halloway", {}).get("files", [])) == ["audio", "video"])
 check("10 a student with only non-text work is not reported missing", "s5" not in [s["id"] for s in res["missing"]])
@@ -107,17 +107,17 @@ real_entries, reads = C.LocalFolder.entries, []
 def cloudy(self):
     files, skipped = real_entries(self)
     for f in files:
-        if f["parts"][0] == "T Ashgrove": f["dataless"] = True
+        if f["parts"][0] == "Tobin Ashgrove": f["dataless"] = True
     return files, skipped
 real_read = C.LocalFolder.read
 def counting_read(self, parts, limit):
     reads.append(parts[0]); return real_read(self, parts, limit)
 C.LocalFolder.entries, C.LocalFolder.read = cloudy, counting_read
 cl = C.collect(root, "Task 2", ROSTER)
-check("21 cloud-only files are not opened without --hydrate", "T Ashgrove" not in reads and sum(len(c["files"]) for c in cl["cloud_only"]) == 2)
+check("21 cloud-only files are not opened without --hydrate", "Tobin Ashgrove" not in reads and sum(len(c["files"]) for c in cl["cloud_only"]) == 2)
 check("22 a student with only cloud-only files still counts as submitted", "s4" not in [s["id"] for s in cl["missing"]])
 reads.clear(); hy = C.collect(root, "Task 2", ROSTER, hydrate=True)
-check("23 --hydrate reads them", "T Ashgrove" in reads and any(m["folder"] == "T Ashgrove" for m in hy["matched"]))
+check("23 --hydrate reads them", "Tobin Ashgrove" in reads and any(m["folder"] == "Tobin Ashgrove" for m in hy["matched"]))
 C.LocalFolder.entries, C.LocalFolder.read = real_entries, real_read
 
 capped = C.collect(root, "Task 2", ROSTER, max_bytes=40)
