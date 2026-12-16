@@ -34,6 +34,8 @@ import myschool_post
 import myschool_create
 import teams_post
 import teams_create
+import forms_create
+import forms_setup
 import vision_read    # handwriting / pictures: a local vision model reads one image, text only
 import forms_import    # Microsoft Forms response exports (read-only, local file)
 import csv_submissions  # Forms / SharePoint exports saved in an assignment's csv/ folder (read-only)
@@ -1613,7 +1615,7 @@ def myschool_runner(req, authorize):
     return browser_pilot_runner(req, authorize, 'myschool_post.py', myschool_post.PilotError, 'MySchool')
 
 
-def browser_pilot_runner(req, authorize, script, error_type, label, write_timeout=40):
+def browser_pilot_runner(req, authorize, script, error_type, label, write_timeout=40, on_progress=None):
     """Use the tools Python. The child asks permission immediately before edits/Save;
     the parent holds the approval lock until read-back finishes. No page data is logged."""
     if os.environ.get("SF_FORBID_BROWSER"):
@@ -1636,6 +1638,8 @@ def browser_pilot_runner(req, authorize, script, error_type, label, write_timeou
                 candidate = authorize(); candidate.__enter__(); gate = candidate
                 timer.cancel(); timer = threading.Timer(write_timeout, proc.kill); timer.daemon = True; timer.start()
                 proc.stdin.write("allow\n"); proc.stdin.flush()
+            elif "progress" in msg and on_progress is not None:
+                on_progress(msg["progress"])
             elif "ok" in msg:
                 if not msg["ok"]:
                     raise error_type(msg.get("error", label + " pilot failed."))
@@ -2209,6 +2213,85 @@ def _run_teams_create_job(queue, job):
         queue.item_finished(job, nxt['idx'], nxt['key'], 'failed', error=message[:300])
 
 
+FORMS_CREATE_RUNNER = lambda req, authorize, progress: browser_pilot_runner(req, authorize, 'forms_create.py', forms_create.FormsError, 'Microsoft Form', write_timeout=600, on_progress=progress)
+FORMS_CLAIMS = 'forms-create-claims.json'          # per assignment: the job that made (or is making) its Form, and that Form's id
+
+
+def _forms_claim(aid, **changes):
+    path = APP_DATA / FORMS_CLAIMS; claims = _read_json(path, {})
+    if changes.get('drop'):
+        claims.pop(aid, None)
+    else:
+        claims[aid] = {**claims.get(aid, {}), **changes}
+    _atomic_write_json(path, claims)
+
+
+def enqueue_forms_create_job(body):
+    """Build the assignment's Microsoft Form from its saved Design (forms_setup.plan). One Form per assignment: a second
+    one is refused while the first is being made, or once a Form exists, unless the teacher asks again (again: true)."""
+    if QUEUE is None:
+        raise ValueError('The job worker is not running.')
+    aid = str(body.get('assignment', ''))
+    with _save_lock:
+        rec = load_assignment_record(aid)
+        if body.get('confirm') is not True or body.get('version') != rec.get('version'):
+            raise ValueError('Save the assignment and confirm making the Form first.')
+        req = forms_setup.plan(rec)
+        if str(((rec.get('design') or {}).get('form') or {}).get('link') or '').strip():
+            raise ValueError('This assignment already has a Form link. Clear it in Submission setup to make a new Form.')
+        if any(j['type'] == 'forms_create' and j['state'] in ('queued', 'running', 'waiting_for_sign_in') for j in QUEUE.list_for(aid)):
+            raise ValueError('The Form is already being made.')
+        claim = _read_json(APP_DATA / FORMS_CLAIMS, {}).get(aid) or {}
+        if claim.get('form_id') and body.get('again') is not True:
+            raise ValueError('SF already made a Form for this assignment: https://forms.cloud.microsoft/Pages/DesignPageV2.aspx?subpage=design&id='
+                             + claim['form_id'] + ' . Use that Form, or delete it in Forms (My forms) and make a new one.')
+        req['version'] = rec['version']
+        rel, _ = session_folder(aid, rec)
+        job = QUEUE.enqueue('forms_create', aid, rel, req, [{'key': 'forms_create', 'work_sha': ''}])
+        _forms_claim(aid, job=job['id'], form_id='')
+        return job
+
+
+def _run_forms_create_job(queue, job):
+    req = queue.request_of(job)['request']; nxt = queue.next_item(job['id'])
+    if not nxt:
+        return
+    aid = job['assignment']; made = ['']
+    @contextlib.contextmanager
+    def authorize():
+        # Checked just before the Form is made; not held while it is built (that takes minutes and would block saving).
+        with _save_lock:
+            rec = load_assignment_record(aid)
+            plan = {k: req[k] for k in ('title', 'questions')}
+            try:
+                same = rec['version'] == req['version'] and forms_setup.plan(rec) == plan
+            except forms_setup.FormPlanError:
+                same = False
+            if queue.cancel_requested(job['id']) or not same:
+                raise forms_create.FormsError('The saved assignment changed or making the Form was cancelled. No Form was made.')
+        yield
+    def progress(d):
+        fid = str((d or {}).get('form_id') or '')
+        if re.fullmatch(r'[A-Za-z0-9_-]{20,200}', fid):
+            made[0] = fid
+            with _save_lock:
+                _forms_claim(aid, job=job['id'], form_id=fid)
+    try:
+        out = FORMS_CREATE_RUNNER({k: req[k] for k in ('title', 'questions')}, authorize, progress)
+        if out.get('verified') is not True or forms_setup.response_link(out.get('form_id')) != out.get('link'):
+            raise forms_create.FormsError('No checked Form was returned. Check My forms in Microsoft Forms.')
+        with _save_lock:
+            _forms_claim(aid, job=job['id'], form_id=out['form_id'], link=out['link'], edit_url=out.get('edit_url', ''))
+        queue.item_finished(job, nxt['idx'], nxt['key'], 'done', result={'forms_create': out})
+    except Exception as e:
+        if not made[0]:
+            with _save_lock:
+                if (_read_json(APP_DATA / FORMS_CLAIMS, {}).get(aid) or {}).get('job') == job['id']:
+                    _forms_claim(aid, drop=True)                  # nothing was made: the teacher may simply try again
+        message = str(e) if isinstance(e, (ValueError, forms_create.FormsError)) else 'Making the Form stopped. Check My forms in Microsoft Forms before trying again.'
+        queue.item_finished(job, nxt['idx'], nxt['key'], 'failed', error=message[:400])
+
+
 MYSCHOOL_CREATE_RUNNER = lambda req, authorize: browser_pilot_runner(req, authorize, 'myschool_create.py', myschool_post.PilotError, 'MySchool assignment', write_timeout=120)
 
 
@@ -2318,7 +2401,7 @@ def start_worker():
             if d == root or not d.is_relative_to(root):
                 raise ValueError("bad folder")
             return d
-        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "csv_collect": _run_csv_collect_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job, 'teams_chat_inspect':_run_teams_chat_job, 'teams_chat_send':_run_teams_chat_job}, inside, _atomic_write_json, _read_json)
+        QUEUE = jobs.JobQueue(APP_DATA / "jobs.sqlite", {"attachment_collect": _run_attachment_job, "myschool_create_verify": _run_myschool_create_job, "myschool_create_list": _run_myschool_create_job, "myschool_create_inspect": _run_myschool_create_job, "myschool_create_save": _run_myschool_create_job, "teams_create": _run_teams_create_job, "forms_create": _run_forms_create_job, "draft": _run_draft_job, "teams_read": _run_teams_job, "onenote_read": _run_onenote_job, "onenote_class": _run_onenote_class_job, "csv_collect": _run_csv_collect_job, "teams_students": _run_teams_students_job, "myschool_inspect": _run_myschool_job, "myschool_save": _run_myschool_job, "myschool_read": _run_myschool_read_job, 'teams_post_inspect':_run_teams_post_job, 'teams_post_save':_run_teams_post_job, 'myschool_batch_read':_run_myschool_batch_job, 'myschool_batch_inspect':_run_myschool_batch_job, 'myschool_batch_save':_run_myschool_batch_job, 'teams_batch_inspect':_run_teams_batch_job, 'teams_batch_dry':_run_teams_batch_job, 'teams_batch_save':_run_teams_batch_job, 'teams_chat_inspect':_run_teams_chat_job, 'teams_chat_send':_run_teams_chat_job}, inside, _atomic_write_json, _read_json)
     QUEUE.start()
     return QUEUE
 
@@ -2357,7 +2440,7 @@ def enqueue_draft_job(body):
     return QUEUE.enqueue("draft", aid, rel, request, items)
 
 
-NOT_RESUMABLE = ("myschool_", "teams_post_", "teams_batch_", "teams_chat_", "teams_create")   # job types that write somewhere else: never re-run from the old request
+NOT_RESUMABLE = ("myschool_", "teams_post_", "teams_batch_", "teams_chat_", "teams_create", "forms_create")   # job types that write somewhere else: never re-run from the old request
 
 
 def _job_view(job):
@@ -3423,7 +3506,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "conflict": True, "current": c.current})
                 if self.path.startswith("/api/jobs"):
                     if self.path == "/api/jobs":
-                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "csv_collect": enqueue_csv_collect_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "teams_chat": enqueue_teams_chat_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
+                        enqueue = {"attachment_collect": enqueue_attachment_job, "myschool_create": enqueue_myschool_create_job, "teams_create": enqueue_teams_create_job, "forms_create": enqueue_forms_create_job, "teams_read": enqueue_teams_job, "onenote_read": enqueue_onenote_job, "onenote_class": enqueue_onenote_class_job, "csv_collect": enqueue_csv_collect_job, "teams_students": enqueue_teams_students_job, "myschool": enqueue_myschool_job, "teams_post": enqueue_teams_post_job, "teams_batch": enqueue_teams_batch_job, "teams_chat": enqueue_teams_chat_job, "myschool_batch": enqueue_myschool_batch_job}.get(body.get("type"), enqueue_draft_job)
                         return self._send(200, {"job": _job_view(enqueue(body))})
                     _, _, _, jid, action = self.path.split("/")
                     if not JOB_ID.fullmatch(jid) or QUEUE is None:

@@ -60,3 +60,20 @@ choice options, and the three settings. Use a reload as the read-back step.
 ## Already in the account (left alone)
 "TEST IMPORT — delete me" (1 response) and an "Untitled form" from earlier work, plus one Form with no title, are still in
 My forms. They weren't made by this exploration.
+
+## Built (Stage 3): `forms_create.py`
+Design → Submission setup → **Create the Form in Microsoft Forms** runs one `forms_create` job:
+1. Opens Forms home and checks **My forms** for a Form with the same title; if there is one, it stops before making anything.
+2. Asks the app for permission (the saved assignment must not have changed), then clicks **Create a new form** and reports
+   the new Form's id at once, so the app records it even if the run fails later (no silent duplicate on retry).
+3. Sets the title, then each question: Quick start with / Add new question → Text or Choice → title (select all, type) →
+   choices (Add option for each past two) → Long answer / Multiple answers / Required switches, each set and checked.
+   Each question's controls are found inside its own editor: the nearest block around its title box that holds switches.
+4. Settings: turns on One response per person; checks Only people in … and Record name (turns them on if off).
+5. Reloads, opens each question in turn (clicks only) and reads back wording, type, choices and switches, then the three
+   settings. `forms_setup.differences` compares them with the plan; any difference fails the job with the Form's edit link,
+   and the link is not saved.
+
+Checked live on 2026-12-16 with a throwaway three-question Form (long answer required, choose-any with three choices
+required, short answer optional): it was built, read back with no differences, refused as a duplicate on a second run,
+and deleted.
