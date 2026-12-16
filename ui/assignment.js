@@ -532,6 +532,9 @@
     // The assignment whose students are on the cards right now ('' while another one is opening or loading). The picker changes
     // first and the cards later, so background deliveries must compare against this, not against the picker.
     cardsOwner: () => (record && sess.loaded && !sess.busy && sess.aid === record.id) ? record.id : '',
+    // The open assignment's session folder (relative to Assessment), for refusing to load another assignment's folder into it:
+    // null when no assignment is open, '' while its session is still opening.
+    sessionFolder: () => !record ? null : (sess.loaded && !sess.busy && sess.aid === record.id && sess.path) ? sess.path : '',
     // Is this saved assignment linked to its Teams assignment (class + title + ids)? Posting to Teams needs the saved link.
     teamsState: () => { const ok = t => !!(t && t.className && t.title && t.source && t.source.class_id && t.source.assignment_id);
       return !record ? 'none' : ok(record.teams) ? 'ok' : ok(teams) ? 'unsaved' : 'none'; },

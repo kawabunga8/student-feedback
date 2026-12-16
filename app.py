@@ -3064,6 +3064,12 @@ window.addEventListener("focus", loadAssessList);   // pick up folders saved whi
 $("#assess").onchange = async e => {
   const path = e.target.value; if(!path) return;
   e.target.value = "";
+  // The open assignment autosaves every card into its own session, so another assignment's folder must not be loaded into it.
+  const fa = window.feedbackAssignment, own = fa && fa.sessionFolder ? fa.sessionFolder() : null;
+  if(own === "") return showErr("The open assignment is still opening its saved session. Try again in a moment.");
+  if(own !== null && own.toLowerCase() !== path.toLowerCase())
+    return showErr("Not loaded: " + path.split("/").join(" › ") + " is not the open assignment's folder (" + own.split("/").join(" › ") +
+      "), and its work would be saved into the open assignment. Open the matching assignment, or choose — New assignment —, then load the folder.");
   $("#status").textContent = "Reading " + path + " …";
   let d;
   try { d = await (await fetch("/api/load", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({path})})).json(); }

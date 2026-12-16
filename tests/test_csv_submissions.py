@@ -87,7 +87,7 @@ check("A8 a student's Forms row and SharePoint row become one entry, each part l
 check("A9 a row not on the class list is flagged with the reason, not guessed", by["Zed Stranger"]["match"] is None and "no confident" in by["Zed Stranger"]["reason"], by["Zed Stranger"])
 check("A10 the folder's files are never changed", {p.name: (p.stat().st_mtime, p.read_bytes()) for p in d.iterdir()} == before)
 dd = Path(tempfile.mkdtemp(dir=HOME))
-(dd / "x.csv").write_text(to_csv([["Name", "Answer"], ["Juniper Quill", "one"], ["J Quill", "two"]]))
+(dd / "x.csv").write_text(to_csv([["Name", "Answer"], ["Juniper Quill", "one"], ["Quill, Juniper", "two"]]))
 got = C.read_folder(dd, ROSTER)
 check("A11 two rows in one file that both match one student are both flagged (no picking)", all(e["match"] is None and "more than one row" in e["reason"] for e in got["entries"]) and len(got["entries"]) == 2, got["entries"])
 got = C.read_folder(dd, [])
