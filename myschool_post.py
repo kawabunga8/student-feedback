@@ -60,12 +60,21 @@ INSPECT = r'''() => {
        comment: val(comment), status: val(status),
        criteria: [...root.querySelectorAll('.assessment')].map(a => {
          const input = a.querySelector('input[type="hidden"][name^="grade["]');
-         const lab = a.querySelector('.criterion_name, .criteria_name, .assessment_label, label, h4, strong, .name');
-         return {input: input?.id || '', selected: val(input), label: lab ? lab.textContent.trim().slice(0, 80) : '',
+         // MySchool shows each criterion's description in the same .learning_outcome_row as its level buttons
+         const row = a.closest('.learning_outcome_row');
+         const lab = row?.querySelector('.learning_outcome_description') || a.querySelector('.criterion_name, .criteria_name, .assessment_label, label, h4, strong, .name');
+         return {input: input?.id || '', selected: val(input), label: lab ? lab.textContent.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
            options: [...a.querySelectorAll('.scale_option')].map(o => ({code:o.textContent.trim(), value:o.getAttribute('value')}))};
        })};
    })};
 }'''
+
+def criterion_name(criterion, limit=60):
+    """A criterion's name for messages: its MySchool description, shortened; '(unnamed)' when the page shows none."""
+    label = ' '.join((criterion.get('label') or '').split())
+    if not label:
+        return '(unnamed)'
+    return label if len(label) <= limit else label[:limit - 1].rstrip() + '\u2026'
 
 def target_of(state, request):
     if state.get('title') != request['title'] or state.get('course') != request['course']:
@@ -81,7 +90,7 @@ def target_of(state, request):
     if not re.fullmatch(r'\d+', student.get('id','')) or n < 1:
         raise PilotError('This student has no criteria on the MySchool page. Nothing was saved.')
     if n != len(codes):
-        names = '; '.join((c.get('label') or '(unnamed)') for c in student['criteria'])[:160]
+        names = '; '.join(f'{i}. {criterion_name(c)}' for i, c in enumerate(student['criteria'][:12], 1))
         raise PilotError(f'This student has {n} criteria on the MySchool page ({names}) but {len(codes)} level(s) were given. Give one level per criterion, in that order. Nothing was saved.')
     values = []
     for criterion, code in zip(student['criteria'], codes):

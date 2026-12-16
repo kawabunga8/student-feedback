@@ -27,7 +27,12 @@ def markup():
  esc=html.escape
  rows=[]
  for s in state['students']:
-  assessments=''.join('<div class="assessment">'+('<label class="criterion_name">'+esc(c['label'])+'</label>' if c.get('label') else '')+'<input type="hidden" name="grade['+s['id']+'][501]" id="'+c['input']+'" value="'+c['selected']+'">'+''.join('<span class="scale_option" value="'+o['value']+'">'+o['code']+'</span>' for o in c['options'])+'</div>' for c in s['criteria'])
+  def box(c, inline):
+   return '<div class="assessment">'+('<label class="criterion_name">'+esc(c['label'])+'</label>' if inline and c.get('label') else '')+'<input type="hidden" name="grade['+s['id']+'][501]" id="'+c['input']+'" value="'+c['selected']+'">'+''.join('<span class="scale_option" value="'+o['value']+'">'+o['code']+'</span>' for o in c['options'])+'</div>'
+  if state.get('layout')=='outcome_rows':   # the live page: the criterion's description sits beside its level buttons in one row
+   assessments='<div class="row"><div class="col-sm-8">'+''.join('<div class="row learning_outcome_row"><div class="col-xs-12 learning_outcome_description col-sm-8">\n  '+esc(c.get('label',''))+'\n </div><div class="col-xs-12 col-sm-4">'+box(c,False)+'</div></div>' for c in s['criteria'])+'</div></div>'
+  else:
+   assessments=''.join(box(c,True) for c in s['criteria'])
   rows.append('<div class="evaluation_group"><img alt="'+esc(s['name'])+'">'+assessments+'<textarea id="submission_comment_'+s['id']+'">'+esc(s['comment'])+'</textarea><select id="submission_status_'+s['id']+'"><option value="1" '+('selected' if s['status']=='1' else '')+'>Not yet graded</option><option value="2" '+('selected' if s['status']=='2' else '')+'>Graded</option></select></div>')
  return '''<html><body><input id="exercise_label" value="'''+esc(state['title'])+'''"><div><input name="course_id" type="radio" checked>'''+esc(state['course'])+'''</div><select id="publication_status_id"><option value="0" selected>No</option></select><a href="#section_3">Assessment</a><div id="student_grid">'''+''.join(rows)+'''</div><button type="button" id="save">save</button><script>
  document.querySelectorAll('.scale_option').forEach(e=>e.onclick=()=>e.parentElement.querySelector('input').value=e.getAttribute('value'));
@@ -89,6 +94,19 @@ with sync_playwright() as p:
  for crit in state['students'][0]['criteria']:crit['options'].append({'code':'EXT+','value':'5'})
  pre3=M.operate(page,M2);state['students'][0]['criteria'][1]['selected']='2'
  check('a change to any one criterion after the preview refuses Save',refuses(lambda:M.operate(page,{**M2,'op':'save','preview':pre3}),'changed since'))
+ # ---- the live layout: criterion descriptions in .learning_outcome_row, outside .assessment
+ LONG='Follows and adapts a plan independently, clearly describing each change and the reason for it'
+ state=two();state['layout']='outcome_rows';state['students'][0]['criteria'][0]['label']=LONG;state['students'][0]['criteria'][1]['label']='Consistently follows safety procedures.'
+ for crit in state['students'][0]['criteria']:crit['options'].append({'code':'EXT+','value':'5'})
+ try:M.operate(page,REQ);msg=''
+ except M.PilotError as e:msg=str(e)
+ check('live layout: a level-count refusal names each criterion by its description, numbered and shortened',
+       '2 criteria' in msg and '1. Follows and adapts a plan independently' in msg and '\u2026' in msg and '2. Consistently follows safety procedures.' in msg and '(unnamed)' not in msg)
+ pre4=M.operate(page,M2)
+ check('live layout: the preview labels each criterion with its description (whitespace tidied)',[c['label'] for c in pre4['criteria']]==[LONG[:80],'Consistently follows safety procedures.'])
+ r4=M.operate(page,{**M2,'op':'save','preview':pre4},allow)
+ check('live layout: save sets each criterion to its own level and is read back',r4['verified'] and [c['selected'] for c in state['students'][0]['criteria']]==['3','5'])
+ check('a criterion with no description anywhere is still called (unnamed)',M.criterion_name({'label':''})=='(unnamed)' and M.criterion_name({'label':'  Short  name '})=='Short name')
  state=base_state();state['students'].append(copy.deepcopy(state['students'][0]))
  check('duplicate destination names are refused',refuses(lambda:M.operate(page,REQ),'repeated'))
  state=base_state();pre=M.operate(page,REQ);n=len(posts)
