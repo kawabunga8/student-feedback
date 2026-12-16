@@ -153,6 +153,8 @@ with sync_playwright() as p:
     # --- new / switch back
     pg.select_option(".asg-pick", ""); time.sleep(0.5)
     check("12 new assignment clears name and instructions", pg.input_value("#atitle") == "" and pg.input_value("#rubric") == "" and "New assignment" in bar())
+    submit = lambda: pg.locator(".design .d-field", has=pg.locator("label", has_text="Students submit")).locator("select").first.input_value()
+    check("  a new assignment starts with students handing in through a Microsoft Form", submit() == "forms", submit())
     pg.select_option(".asg-pick", aid); time.sleep(1)
     check("  switching back restores it", pg.input_value("#atitle") == "Task 2: Define and Ideate" and "Saved · version 4" in bar(), bar())
 
@@ -211,10 +213,41 @@ with sync_playwright() as p:
     d("Students submit").select_option("forms"); time.sleep(0.4)
     fprev = pg.text_content(".d-prev-ins")
     check("  Forms: notebook and file fields are hidden, the CSV folder note is shown", not vis("Notebook section") and not vis("Notebook page title") and not vis("Required files") and pg.locator(".csv-folder-note").is_visible() and "CSV folder" in pg.locator(".csv-folder-note").inner_text())
-    check("  Forms: the student preview points to the quiz and has no notebook or file instructions", "Microsoft Forms quiz" in fprev and "Class Notebook" not in fprev and "attach your work" not in fprev, fprev[-300:])
-    check("  Forms: the completion wording changes to the Forms default", "click Submit in Microsoft Forms" in d("How students show they").input_value(), d("How students show they").input_value())
+    check("  Forms: the student preview points to the Form and has no notebook or file instructions", "complete the Microsoft Form linked in this Teams assignment" in fprev and "Class Notebook" not in fprev and "attach your work" not in fprev, fprev[-300:])
+    check("  Forms: the completion wording changes to the Forms default", d("How students show they").input_value() == "Complete the form (link attached).", d("How students show they").input_value())
+    # --- the Microsoft Form card: student link and planned questions
+    form = pg.locator(".form-setup")
+    check("  Forms: the Microsoft Form card is shown, with no link yet", form.is_visible() and "No link yet" in pg.text_content(".form-link-note"), pg.text_content(".form-link-note"))
+    FORM_ID = "esp69cHP8U-gKgvmI6clANA712RQ_a5PqXxFJribxGRUMEo2QzM2NUpD"
+    d("Form link").fill("https://forms.cloud.microsoft/Pages/DesignPageV2.aspx?subpage=design&id=" + FORM_ID); time.sleep(0.3)
+    check("  the Form's editing link is flagged, and the preview doesn't use it", "editing link" in pg.text_content(".form-link-note") and "DesignPage" not in pg.text_content(".d-prev-ins"), pg.text_content(".form-link-note"))
+    pg.click(".design button:has-text('Create draft in Teams')"); time.sleep(0.3)
+    check("  Create draft in Teams waits for a usable Form link", "Add the Form\u2019s student link" in pg.locator("body").inner_text() and "Forms quizzes need New quiz" not in pg.locator("body").inner_text(), pg.text_content(".asg-note"))
+    LINK = "https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=" + FORM_ID
+    d("Form link").fill(LINK + "&embed=true"); time.sleep(0.3)
+    fprev = pg.text_content(".d-prev-ins")
+    check("  a student link is accepted and goes, tidied, into the student instructions", "Link looks right" in pg.text_content(".form-link-note") and "complete this Microsoft Form: " + LINK + "\n" in fprev and "embed" not in fprev, fprev[-300:])
+    pg.click("text=Fill questions from the task"); time.sleep(0.3)
+    qs = pg.locator(".form-q input[aria-label^='Form question']")
+    check("  the questions fill from Required evidence when the directions hold none", [qs.nth(i).input_value() for i in range(qs.count())] == ["Five HMW questions", "One sketch"] and "2 questions." in pg.text_content(".form-q-note"),
+          [qs.nth(i).input_value() for i in range(qs.count())])
+    check("  the fill button is offered only while there are no questions", not pg.locator("text=Fill questions from the task").is_visible())
+    pg.click(".form-setup >> text=+ Add question"); time.sleep(0.2)
+    pg.fill("[aria-label='Form question 3']", "Did you test your idea?")
+    pg.select_option("[aria-label='Answer type for question 3']", "choice"); time.sleep(0.2)
+    pg.fill("[aria-label='Choices for question 3, one per line']", "Yes"); time.sleep(0.3)
+    check("  a choice question needs two choices", "Question 3 needs at least two choices" in pg.text_content(".form-q-note") and pg.locator(".form-q-note.warn").count() == 1, pg.text_content(".form-q-note"))
+    pg.fill("[aria-label='Choices for question 3, one per line']", "Yes\nNo\nPartly"); pg.uncheck("[aria-label='Question 3 is required']"); time.sleep(0.3)
+    pg.click("[aria-label='Move question 3 up']"); time.sleep(0.2)
+    order = [qs.nth(i).input_value() for i in range(qs.count())]
+    check("  questions can be reordered; the choice settings move with the question", order == ["Five HMW questions", "Did you test your idea?", "One sketch"]
+          and pg.input_value("[aria-label='Answer type for question 2']") == "choice" and not pg.is_checked("[aria-label='Question 2 is required']") and "3 questions." in pg.text_content(".form-q-note"), order)
+    pg.fill("[aria-label='Form question 3']", "five hmw  questions"); time.sleep(0.3)
+    check("  two questions with the same wording are flagged", "same wording" in pg.text_content(".form-q-note"), pg.text_content(".form-q-note"))
+    pg.fill("[aria-label='Form question 3']", "One sketch"); time.sleep(0.3)
     d("Students submit").select_option("both"); time.sleep(0.3)
     check("  Both: notebook and file fields show again, no Forms note", vis("Notebook section") and vis("Required files") and "Forms response import is not built" not in pg.locator(".design").inner_text())
+    check("  not a Forms hand-in: the Microsoft Form card is hidden and the instructions don't mention a Form", not pg.locator(".form-setup").is_visible() and "Microsoft Form" not in pg.text_content(".d-prev-ins"))
     d("Students submit").select_option("notebook"); time.sleep(0.4)
     check("  back to Notebook: the completion wording returns and the notebook preview is restored", "click Turn in in Teams" in d("How students show they").input_value() and 'Class Notebook → Homework' in pg.text_content(".d-prev-ins") and not vis("Required files"))
     check("  out-of-sync warning", "different from this design" in pg.text_content(".d-sync"), pg.text_content(".d-sync"))
@@ -231,6 +264,10 @@ with sync_playwright() as p:
     rec = read_rec(aid)
     check("18 design saved as content change", rec["history"][-1]["kind"] == "content" and rec["focus"] == ["Names a specific client need"]
           and rec["design"]["teacherNotes"].startswith("SECRET") and "SECRET" not in rec["instructions"], rec["history"][-1])
+    fq = rec["design"].get("form", {})
+    check("  the Form link and questions are saved with the assignment, even while another hand-in is chosen",
+          fq.get("link", "").startswith(LINK) and [(q["text"], q["kind"], q["required"]) for q in fq.get("questions", [])] == [("Five HMW questions", "long", True), ("Did you test your idea?", "choice", False), ("One sketch", "long", True)]
+          and fq["questions"][1]["choices"] == "Yes\nNo\nPartly", fq)
     pg.click("nav.steps button:nth-child(4)"); time.sleep(0.3)
     check("19 brief in Draft & review", pg.is_visible(".brief-card") and "SECRET-NOTE" in pg.text_content(".brief-card pre"))
     check("  existing draft flagged after design change", pg.locator(".student .draft-note").count() == 1)
@@ -285,6 +322,13 @@ with sync_playwright() as p:
     check("  form post refused", post("/api/class-map", {}, {"Content-Type": "text/plain"}) == 403)
     with urllib.request.urlopen("http://127.0.0.1:8765/api/assignments/..%2F..%2Fetc") as r: bad = json.load(r)
     check("  bad id refused", bad.get("error") == "Assignment not found.")
+    # --- a new assignment's Form questions can come from the task's own numbered steps and questions (e.g. imported from Teams)
+    pg.select_option(".asg-pick", ""); time.sleep(0.5); pg.click("nav.steps button:nth-child(1)"); time.sleep(0.3)
+    d("Directions").fill("Answer each question.\n1. Describe your client in two sentences.\n2) What problem will you solve\nWhy does it matter to them?\nBe specific."); time.sleep(0.3)
+    pg.click("text=Fill questions from the task"); time.sleep(0.3)
+    qs = pg.locator(".form-q input[aria-label^='Form question']")
+    got = [qs.nth(i).input_value() for i in range(qs.count())]
+    check("  questions fill from the task's numbered steps and question lines, numbering removed", got == ["Describe your client in two sentences.", "What problem will you solve", "Why does it matter to them?"], got)
     pg.set_viewport_size({"width": 390, "height": 844}); pg.click("nav.steps button:nth-child(1)"); time.sleep(0.3)
     pg.screenshot(path=SHOTS + "/design-phone.png", full_page=True)
     check("  no horizontal scroll at phone width", pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), pg.evaluate("document.documentElement.scrollWidth"))
