@@ -53,8 +53,8 @@ def candidate_titles(assignment_title):
     for n in nums:                                   # students very often just write "Task 3" or "Task three"
         for pre in ("Task", "Stage", "Part"):
             add(pre + " " + n)
-    for p in phrases:
-        add(p)
+    # The phrase alone ("Reflection") and the number alone ("3") are not offered: a student's older page with that title would
+    # be taken for this assignment.
     for pre in ("Stage", "Task", "Part"):
         for p in phrases:
             for j in (" - ", ": ", " "):
@@ -65,7 +65,6 @@ def candidate_titles(assignment_title):
         add("ICT Part " + num + "- " + p)
     for n in nums:
         add("ICT Task " + n)
-        add(n)
     return out
 
 
@@ -138,36 +137,62 @@ KINDS = {"task", "stage", "part", "step", "unit", "lab"}
 WORDS = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine", "10": "ten"}
 
 
+STEP_RE = r"^\s*(?:ict\s+)?(%s)\s*(\d+|[a-z]+)\b" % "|".join(sorted(KINDS))
+NUMBERED_RE = r"^\s*(?:ict\s+)?(\d+)\s*[.)]"
+SAME_KIND = {"task", "stage", "part"}       # students use these interchangeably for one step
+
+
+def step_kind_number(titles):
+    """('task', '3') from an assignment title 'Task 3: ...' (the first title), or ('', '')."""
+    m = re.match(r"^\s*(?:ict\s+)?(%s)\s*(\d+)" % "|".join(sorted(KINDS)), titles[0] if titles else "", re.I)
+    return (m.group(1).lower(), m.group(2)) if m else ("", "")
+
+
 def step_number(titles):
     """The 'N' of 'Task N: ...' from the first title, or ''."""
-    m = re.match(r"^\s*(?:%s)\s*(\d+)" % "|".join(sorted(KINDS)), titles[0] if titles else "", re.I)
-    return m.group(1) if m else ""
+    return step_kind_number(titles)[1]
+
+
+def names_step(title, kind, num):
+    """Does a page title name this step: 'Task 3...', 'Stage three...', 'ICT Part 3- ...', '3. ...' or '3) ...'? Task, Stage and
+    Part count as one another; Step, Unit and Lab only as themselves, so 'Unit 3 notes' is not Task 3. A bare number followed by
+    words ('3 things I learned') is not a step name."""
+    ok = {num, WORDS.get(num, "\0")}
+    m = re.match(STEP_RE, title or "", re.I)
+    if m:
+        k = m.group(1).lower()
+        return m.group(2).lower() in ok and (k == kind or (k in SAME_KIND and kind in SAME_KIND))
+    m = re.match(NUMBERED_RE, title or "", re.I)
+    return bool(m) and m.group(1) == num
 
 
 def pick_page(pages, titles):
     """Which of a student's listed pages is this assignment's. Returns (title, why_not).
-    First an exact match (words only, & = and) with any title in the list, in order; then, only if exactly one page fits, a page that
-    starts 'Task/Stage/Part N' or 'N.' (optionally after 'ICT'), as students name them differently. Two candidates are never
-    guessed between."""
-    for t in titles:
-        hits = [p for p in pages if norm_tokens(p) == norm_tokens(t)]
-        if len(hits) == 1:
-            return hits[0], ""
-        if len(hits) > 1:
-            return None, "more than one page has that title"
-    num = step_number(titles)
+    1. A page with the assignment's own title (words only, & = and) is taken when exactly one has it.
+    2. Otherwise a page with one of the other likely titles ("Task 3", "Stage 3: Prototype & Test", ...) when exactly one page has
+       any of them: a page is never chosen because its title comes earlier in the list.
+    3. Otherwise a page that names the same step ("Stage 3- Ideate", "3.Brainstorm") when exactly one does.
+    A phrase or number on its own never counts. When two or more pages fit, none is taken and the reason says so."""
+    if not titles:
+        return None, "no page matches"
+    full = [p for p in pages if norm_tokens(p) == norm_tokens(titles[0])]
+    if len(full) == 1:
+        return full[0], ""
+    if len(full) > 1:
+        return None, "more than one page has the assignment's title: " + ", ".join(full[:4])
+    kind, num = step_kind_number(titles)
+    likely = [t for t in titles[1:] if num and names_step(t, kind, num)]
+    hits = [p for p in pages if any(norm_tokens(p) == norm_tokens(t) for t in likely)]
+    if len(hits) == 1:
+        return hits[0], ""
+    if len(hits) > 1:
+        return None, "more than one page could be it: " + ", ".join(hits[:4])
     if num:
-        ok = {num, WORDS.get(num, "\0")}
-        def loose(p):
-            tk = norm_tokens(p)
-            if tk[:1] == ["ict"]:
-                tk = tk[1:]
-            return bool(tk) and ((tk[0] in KINDS and len(tk) > 1 and tk[1] in ok) or tk[0] in ok)
-        hits = [p for p in pages if loose(p)]
+        hits = [p for p in pages if names_step(p, kind, num)]
         if len(hits) == 1:
             return hits[0], ""
         if len(hits) > 1:
-            return None, "more than one page could be it"
+            return None, "more than one page could be it: " + ", ".join(hits[:4])
     return None, "no page matches"
 
 
@@ -351,6 +376,7 @@ def run_class(req, emit, wait=14, signin_wait=240):
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             for st in students:
                 found, tried, listed, seen, unread = None, 0, False, [], ""
+                why = []                           # what actually went wrong, so "not found" is never the only answer
                 for sec in sections:
                     # 1. the student's real page list (fast, and says what is there when nothing matches)
                     try:
@@ -364,12 +390,16 @@ def run_class(req, emit, wait=14, signin_wait=240):
                         if e.kind in ("sign_in", "differs", "blocked"):
                             raise
                         f, pages = None, None
+                        why.append(f"the {sec} page list couldn't be read, so likely titles were tried instead")
                     except Exception:
                         f, pages = None, None
+                        why.append(f"the {sec} page list couldn't be read, so likely titles were tried instead")
                     if pages is not None:
                         listed = True
                         seen += pages
-                        title, _why = pick_page(pages, titles)
+                        title, reason = pick_page(pages, titles)
+                        if reason and reason != "no page matches":
+                            why.append(f"{sec}: {reason.split(':')[0]}")    # titles stay in the page list, out of the job journal
                         if title:
                             try:
                                 out = open_listed_page(page, title, wait, st["name"], sec)
@@ -396,9 +426,11 @@ def run_class(req, emit, wait=14, signin_wait=240):
                         except T.ReadError as e:
                             if e.kind == "blocked":
                                 raise
+                            why.append("a likely title opened a page that didn't load or was blank")
                             continue                     # blank page, or nothing loaded: try the next title
                         verdict = accept(page, st, sec, title, out)
                         if verdict == "other":
+                            why.append(f"OneNote has no {sec} section under this exact name (the notebook may use a different name for this student)")
                             break                        # opened someone else's page (this student has no such section): stop guessing
                         if verdict == "ok":
                             found = (sec, title, out)
@@ -409,7 +441,8 @@ def run_class(req, emit, wait=14, signin_wait=240):
                 if found:
                     emit({"item": {"key": st["key"], "found": True, "section": found[0], "title": found[1], "tried": tried, "page": found[2]}})
                 else:
-                    emit({"item": {"key": st["key"], "found": False, "tried": tried, "listed": listed, "unread": unread, "pages": [x[:80] for x in seen[:40]]}})
+                    emit({"item": {"key": st["key"], "found": False, "tried": tried, "listed": listed, "unread": unread, "pages": [x[:80] for x in seen[:40]],
+                                   "why": list(dict.fromkeys(why))[:5]}})
         finally:
             ctx.close()
 

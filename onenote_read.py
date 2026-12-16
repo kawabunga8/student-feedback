@@ -191,6 +191,44 @@ def read_loaded(page, target, who, note, wait=60):
             "log": []}
 
 
+def opened_matches(who, opened):
+    """Does the page OneNote opened (from its rewritten address) match the one the pasted address asked for?
+    True, False, or None when the pasted address names no page to compare with."""
+    if not who or not who.get("page"):
+        return None
+    import onenote_class as C
+    core = lambda x: [w for w in C.norm_tokens(x) if w != "and"]    # OneNote drops '&' in the address
+    sec = who.get("section", "").split(" > ")[-1]
+    return (core(opened["page"]) == core(who["page"]) and C.same_name(opened["section"], sec) and
+            (not who.get("student_hint") or C.same_name(opened["student"], who["student_hint"])))
+
+
+def confirm_opened(page, who, out, note, tries=10):
+    """OneNote silently opens another page when the one asked for was renamed, moved or deleted. Check where it really opened:
+    a different page is refused; when it can't be told, the student name is left for the teacher to type rather than taken
+    from the pasted address."""
+    import onenote_class as C
+    opened = None
+    for _ in range(tries):                   # OneNote rewrites the address to the page it really opened
+        opened = C.identity_now(page)
+        if opened:
+            break
+        page.wait_for_timeout(500)
+    src = out["source"]
+    if opened is None:
+        src["identity"] = "unverified"
+        src["requested_student"] = src.get("student_hint", "")
+        src["student_hint"] = ""
+        note("couldn't confirm which page OneNote opened")
+        return
+    if opened_matches(who, opened) is False:
+        raise T.ReadError("differs", "OneNote opened a different page from the one in the address (it does this when a page "
+                                     "was renamed, moved or deleted), so nothing was collected. Open the page in OneNote and copy "
+                                     "its address again.", {})
+    src.update({"identity": "confirmed", "student_hint": opened["student"], "section": opened["section"], "page": opened["page"]})
+    note("OneNote opened the page asked for")
+
+
 def run(url, wait=60, signin_wait=240):
     check_url(url)
     try:
@@ -220,6 +258,7 @@ def run(url, wait=60, signin_wait=240):
             if not ONENOTE_HOST.search(T._host(page.url)):
                 raise T.ReadError("differs", "The browser ended up on a different site than the notebook page; nothing was read.")
             out = read_loaded(page, target, who, note, wait)
+            confirm_opened(page, who, out, note)
             out["log"] = log
             return out
         finally:
