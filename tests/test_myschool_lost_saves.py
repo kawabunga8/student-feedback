@@ -35,6 +35,12 @@ crit = lambda sel: {'selected': sel, 'options': [{'code': 'EXT', 'value': '4'}, 
 h = MB.header_of({'title': 'T', 'course': 'C', 'publication': '1', 'students': [
     {'name': 'Chin, Victoria', 'comment': '', 'status': '1', 'criteria': [crit('')]},
     {'name': 'Poon, Matthias', 'comment': 'Good work.', 'status': '2', 'criteria': [crit('3')]}]})
+opts = [{'code': c, 'value': str(i)} for i, c in enumerate(['NYM', 'EMG', 'DEV', 'PRF', 'EXT', 'EXT+', 'IE'])]
+h2 = MB.header_of({'title': 'T', 'course': 'C', 'publication': '0', 'students': [
+    {'name': '', 'comment': '', 'status': '', 'criteria': []},                      # an empty template card comes first
+    {'name': 'Chin, Victoria', 'comment': '', 'status': '1', 'criteria': [{'label': 'Plan', 'selected': '', 'options': opts}, {'label': 'Safety', 'selected': '', 'options': opts[:5]}]}]})
+check("E0 the read names each criterion and its proficiency levels (no NYM / IE), skipping an empty template card",
+      h2['criteria'] == ['Plan', 'Safety'] and h2['scales'] == [['EMG', 'DEV', 'PRF', 'EXT', 'EXT+'], ['EMG', 'DEV', 'PRF', 'EXT']], h2)
 check("E1 the read reports each student's current levels and comment", h['current'][0]['codes'] == [''] and h['current'][1]['codes'] == ['PRF'] and h['current'][1]['comment'] == 'Good work.', h['current'])
 
 COMMENT = {"V": "Victoria comment.", "M": "Matthias comment.", "A": "Alithia comment."}

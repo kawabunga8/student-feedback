@@ -44,6 +44,40 @@
   const codeOf = l => { const m = /^(Emerging|Developing|Proficient|Extending)(\+?)$/.exec(l || ''); return m ? LEVEL[m[1]] + m[2] : ''; };
   const normName = n => (String(n || '').toLowerCase().match(/[a-z0-9]+/g) || []).sort().join(' ');
   const flat = t => String(t || '').replace(/\s+/g, ' ').trim();
+  // Several criteria: one level dropdown per criterion, named as MySchool names it and set at first to the student's level in SF.
+  // The assignment's criteria (names and allowed levels) and each student's choices are remembered per assignment, so the next
+  // time the dropdowns are ready before MySchool is read. Choices are kept only while the criteria are the same, in the same order.
+  const ALL_CODES = ['EXT+', 'EXT', 'PRF+', 'PRF', 'DEV+', 'DEV', 'EMG+', 'EMG'];
+  const critKey = () => 'myschool-criteria:' + (aid() || 'none');
+  const pickKey = id => 'myschool-levels:' + (aid() || 'none') + ':' + id;
+  const readJSON = k => { try { return JSON.parse(keepGet(k) || 'null'); } catch(e) { return null; } };
+  let crit = null;                                    // {labels:[...], scales:[[codes]...]} when the assignment has 2+ criteria
+  const sameLabels = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+  function setCriteria(h) {                           // from a MySchool read; returns true when the criteria changed
+    const labels = (h && h.criteria) || [], scales = (h && h.scales) || [];
+    const next = labels.length > 1 ? {labels, scales:labels.map((_, i) => (scales[i] && scales[i].length ? scales[i] : ALL_CODES))} : null;
+    const changed = !sameLabels(crit && crit.labels, next && next.labels);
+    crit = next; keepSet(critKey(), next ? JSON.stringify(next) : '');
+    return changed;
+  }
+  function buildPicks(r) {
+    r.picks = [];
+    if(!crit) return;
+    const saved = readJSON(pickKey(r.id)), keep = saved && sameLabels(saved.labels, crit.labels) ? saved.codes : null;
+    crit.labels.forEach((label, i) => {
+      const sel = el('select'); sel.setAttribute('aria-label', 'MySchool level for ' + r.name + ', criterion ' + (i + 1));
+      sel.append(new Option('Choose a level', ''), ...crit.scales[i].map(c => new Option(c, c)));
+      const want = keep ? keep[i] : codeOf(r.level);
+      sel.value = crit.scales[i].includes(want) ? want : '';
+      sel.onchange = () => {
+        keepSet(pickKey(r.id), JSON.stringify({labels:crit.labels, codes:r.picks.map(p => p.value)}));
+        if(r.state !== 'saved') { r.state = ''; r.error = ''; r.preview = null; confirm.checked = false; draw(); }
+      };
+      r.picks.push(sel);
+    });
+  }
+  const picked = r => r.picks.length > 0 && r.picks.every(p => p.value);
+  const countError = e => /criteria on the MySchool page/i.test(e || '');
   function checkRecordedSaves(h) {
     const w = ws(); if(!w || !h || !Array.isArray(h.current)) return [];
     const now = new Map(); h.current.forEach(s => { const k = s.key || normName(s.name); now.set(k, now.has(k) ? null : s); });   // a repeated name can't be judged
@@ -67,10 +101,19 @@
     table.replaceChildren();
     rows.forEach(r => {
       const line = el('div'); line.style.margin = '8px 0';
-      r.levelsInput.hidden = !r.needsLevels; r.levelsInput.disabled = busy;
+      r.picks.forEach(p => { p.disabled = busy || r.state === 'saved'; });
       const status = r.state === 'saved' ? '✓ saved and verified in MySchool' : r.state === 'ready' ? 'ready: ' + r.preview.target_name + ' · ' + (r.preview.criteria || []).map(c => (c.existing || 'ungraded') + ' → ' + c.chosen).join(', ')
-        : r.state === 'working' ? 'working…' : r.state === 'unattempted' ? 'Not attempted — ' + r.error : r.state === 'uncertain' ? 'Outcome uncertain — check MySchool before trying again. ' + r.error : r.state === 'error' ? 'Preview blocked — ' + r.error : r.state === 'nolevel' ? 'Needs a level — left out, nothing will be saved. Choose one in Draft & review, then open this again.' : 'waiting';
-      line.append(el('strong', r.name + ' — ' + (r.level || 'no level') + '  '), r.levelsInput, el('br'), el('span', status));
+        : r.state === 'working' ? 'working…' : r.state === 'unattempted' ? 'Not attempted — ' + r.error : r.state === 'uncertain' ? 'Outcome uncertain — check MySchool before trying again. ' + r.error
+        : r.state === 'error' ? (r.picks.length && countError(r.error) ? 'Choose a level for each criterion below, then click Read MySchool.' : 'Preview blocked — ' + r.error)
+        : r.state === 'nolevel' ? (r.picks.length ? 'Choose a level for each criterion below, then click Read MySchool. Nothing will be saved until then.' : 'Needs a level — left out, nothing will be saved. Choose one in Draft & review, then open this again.')
+        : r.picks.length ? 'Check the level for each criterion, then click Read MySchool.' : 'waiting';
+      line.append(el('strong', r.name + ' — ' + (r.level || 'no level')), el('br'));
+      if(r.picks.length) {
+        const box = el('div'); box.className = 'myschool-criteria';
+        r.picks.forEach((sel, i) => { const one = el('label'); one.className = 'myschool-criterion'; one.append(el('span', (i + 1) + '. ' + (crit.labels[i] || '(unnamed)')), sel); box.append(one); });
+        line.append(box);
+      }
+      line.append(el('span', status));
       if(r.state === 'ready' && r.preview) {        // the whole change, as the one-student pilot always showed it
         const p = r.preview, det = el('details'); det.append(el('summary', 'Full preview'));
         (p.criteria || []).forEach((c, i) => det.append(el('div', (i + 1) + '. ' + (c.label || '(no label found)') + ': ' + (c.existing || 'ungraded') + ' → ' + c.chosen)));
@@ -106,28 +149,36 @@
   async function readMySchool() {
     if(busy) return; const owner = aid(), token = ++generation; busy = true; confirm.checked = false; previewJob = ''; header = null;
     // A student with no level (none chosen in the app, none typed here) is left out: the app refuses the whole preview otherwise.
-    const hasLevel = r => !!(r.level || r.levelsInput.value.trim());
+    const hasLevel = r => r.picks.length ? picked(r) : !!r.level;
     rows.forEach(r => { if(r.state !== 'saved') { r.state = hasLevel(r) ? 'working' : 'nolevel'; r.error = ''; r.preview = null; } }); draw();
     try {
       await flush();
       const asked = rows.filter(r => r.state === 'working');
-      if(!asked.length) { if(rows.some(r => r.state === 'nolevel')) message.textContent = 'No student here has a level yet. Choose levels in Draft & review first. Nothing was changed in MySchool.'; return; }
+      if(!asked.length) { if(rows.some(r => r.state === 'nolevel')) message.textContent = rows.some(r => r.picks.length) ? 'Choose a level for each criterion first. Nothing was changed in MySchool.' : 'No student here has a level yet. Choose levels in Draft & review first. Nothing was changed in MySchool.'; return; }
       asked.forEach(r => { r.bound = JSON.stringify(ws().payload(cardOf(r.id))); });
       const d = await post({type:'myschool_batch', op:'inspect', assignment:owner, url:url.value.trim(), mark_graded:graded.checked,
-        students: asked.map(r => ({student_id:r.id, ...(r.levelsInput.value.trim() ? {levels:r.levelsInput.value.trim()} : {})}))});
+        students: asked.map(r => ({student_id:r.id, ...(r.picks.length ? {levels:r.picks.map(p => p.value).join(', ')} : {})}))});
       if(d.error) throw Error(d.error); curJob = d.job.id;
       await follow(d.job.id, owner, token, (it, res) => {
         if(it.key === '@assignment') { if(it.state === 'done' && res) header = res; return; }
         const r = rows.find(x => x.id === it.key); if(!r || r.state === 'saved') return;
-        if(it.state === 'done' && res) { r.state = 'ready'; r.preview = res; r.needsLevels = (res.criteria || []).length > 1; }
-        else if(it.state === 'failed') { r.state = 'error'; r.error = it.error || 'MySchool did not return a result.'; r.needsLevels = /criteria on the MySchool page|level control/i.test(r.error); }
+        if(it.state === 'done' && res) { r.state = 'ready'; r.preview = res; }
+        else if(it.state === 'failed') { r.state = 'error'; r.error = it.error || 'MySchool did not return a result.'; }
       });
       previewJob = curJob; keepSet(urlKey(), url.value.trim());
+      // MySchool's criteria decide the dropdowns. New or different criteria: rebuild them (set to each student's SF level) and
+      // drop any preview made for other criteria, so the teacher checks the levels and reads again.
+      let criteriaNote = '';
+      if(header && setCriteria(header)) {
+        rows.forEach(r => { if(r.state === 'saved') return; buildPicks(r);
+          if(r.state === 'ready') { r.state = 'error'; r.preview = null; r.error = 'criteria on the MySchool page changed'; } });
+        criteriaNote = crit ? ' This assignment has ' + crit.labels.length + ' criteria in MySchool: each is set to the student’s level from SF. Check them, then click Read MySchool again.'
+          : ' The criteria in MySchool changed since last time: click Read MySchool again.';
+      }
       const left = rows.filter(r => r.state === 'nolevel');
-      if(rows.some(r => r.needsLevels)) left.forEach(r => { r.needsLevels = true; });   // several criteria: levels can be typed here
       const bad = rows.filter(r => r.state === 'error').length;
       const lost = checkRecordedSaves(header);
-      message.textContent = ready().length + ' ready to save' + (bad ? ' · ' + bad + ' need attention (⚠, not saved)' : '') + (left.length ? ' · ' + left.length + ' left out with no level' : '') + '. Nothing was changed in MySchool.' +
+      message.textContent = ready().length + ' ready to save' + (bad ? ' · ' + bad + ' need attention (⚠, not saved)' : '') + (left.length ? ' · ' + left.length + ' left out with no level' : '') + '. Nothing was changed in MySchool.' + criteriaNote +
         (lost.length ? ' ⚠ Recorded as saved here, but no longer in MySchool: ' + lost.join('; ') + '. Their marks were changed or cleared in MySchool after SF verified them. ' + (lost.length === 1 ? 'It is' : 'They are') + ' offered again the next time you open Save to MySchool.' : '');
     } catch(e) { message.textContent = e.message; rows.forEach(r => { if(r.state === 'working') { r.state = 'error'; r.error = e.message; } }); }
     finally { busy = false; draw(); }
@@ -179,7 +230,7 @@
   stop.onclick = async () => { if(curJob) { try { await fetch('/api/jobs/' + curJob + '/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); } catch(e) {} } message.textContent = 'Stopping after the current student…'; };
   // ids: the students to save (one or several); null = every reviewed student not already saved. Reads MySchool by itself when the address is known.
   async function postToMySchool(ids) {
-    const owner = aid(); generation++; busy = false; rows = []; previewJob = ''; header = null; draw();
+    const owner = aid(); generation++; busy = false; rows = []; previewJob = ''; header = null; crit = null; draw();
     excluded.textContent = ''; dlg.showModal(); title.textContent = 'Save to MySchool'; message.textContent = 'Loading reviewed students…';
     url.value = remembered();                 // this assignment's own address (or empty): never the last one typed for another
     if(!owner) { message.textContent = 'Open a saved assignment first.'; return; }
@@ -189,9 +240,9 @@
       const eligible = new Set((d.students || []).map(s => s.student_id));
       const omitted = ws().cards().map(c => ws().payload(c)).filter(p => !ids || ids.includes(p.student_id)).filter(p => !eligible.has(p.student_id) || (!ids && alreadySaved(p.student_id))).map(p => p.name + ': ' + (!eligible.has(p.student_id) ? 'not eligible — check student match, saved review, level and comment' : 'a current MySchool save is already recorded'));
       excluded.textContent = omitted.length ? 'Excluded from this preview: ' + omitted.join('; ') + '.' : 'All eligible students in this selection are included.';
-      rows = list.map(s => { const levelsInput = el('input'); levelsInput.hidden = true; levelsInput.setAttribute('aria-label', 'MySchool levels for ' + s.name);
-        levelsInput.placeholder = 'One level per criterion, in order (e.g. PRF, EXT+)'; levelsInput.onchange = () => { const r = rows.find(x => x.levelsInput === levelsInput); if(r && r.state !== 'saved') { r.state = ''; r.error = ''; confirm.checked = false; draw(); } };
-        return {id:s.student_id, name:s.name, level:s.level, levelsInput, state:'', error:'', preview:null, needsLevels:false, bound:''}; });
+      const known = readJSON(critKey());
+      crit = known && Array.isArray(known.labels) && known.labels.length > 1 && Array.isArray(known.scales) ? known : null;
+      rows = list.map(s => { const r = {id:s.student_id, name:s.name, level:s.level, picks:[], state:'', error:'', preview:null, bound:''}; buildPicks(r); return r; });
       title.textContent = rows.length === 1 ? 'Save to MySchool — ' + rows[0].name : 'Save to MySchool — ' + rows.length + ' students';
       if(!rows.length) {
         if(!url.value.trim()) { message.textContent = 'No reviewed student to save. Review and save first.'; draw(); return; }

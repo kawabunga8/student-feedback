@@ -34,10 +34,18 @@ def code_of(criterion):
     return next((o['code'] for o in criterion['options'] if o['value'] == criterion['selected']), '')
 
 
+LEVEL_CODE = re.compile(r'(?:EMG|DEV|PRF|EXT)\+?')
+
+
 def header_of(state):
-    first = (state.get('students') or [{}])[0]
+    # The assignment's criteria come from the first card that has any: the first card on the page can be an empty template.
+    first = next((s for s in state.get('students') or [] if s.get('criteria')), {})
+    crit = first.get('criteria', [])
     return {'title': state.get('title', ''), 'course': state.get('course', ''), 'publication': state.get('publication', ''),
-            'criteria': [c.get('label', '') for c in first.get('criteria', [])], 'student_names': [s.get('name', '') for s in state.get('students', []) if s.get('name')],       # a blank card is a template, not a student
+            'criteria': [c.get('label', '') for c in crit],
+            # The levels SF may choose for each criterion: MySchool's own options, limited to the proficiency codes (no NYM / IE).
+            'scales': [[o['code'] for o in c.get('options', []) if LEVEL_CODE.fullmatch(o.get('code', ''))] for c in crit],
+            'student_names': [s.get('name', '') for s in state.get('students', []) if s.get('name')],       # a blank card is a template, not a student
             # What MySchool holds now for every student, so the app can notice a save it recorded earlier that is no longer there.
             'current': [{'name': s['name'], 'key': _norm(s['name']), 'codes': [code_of(c) for c in s.get('criteria', [])], 'comment': s.get('comment', ''),
                          'status': s.get('status', '')} for s in state.get('students', []) if s.get('name')],

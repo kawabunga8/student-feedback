@@ -208,6 +208,42 @@ with sync_playwright() as p:
  dlg.get_by_label('I checked the assignment',exact=False).check();save.click()
  dlg.get_by_text('Verified saves: 1.',exact=False).wait_for(timeout=15000)
  check('GUI shows verified receipt after one-student Save',batch_calls==['inspect','save'])
+ # ---- two criteria: one dropdown per criterion, named as MySchool names it, set at first to the student's SF level
+ sent=[]
+ def fake_two(req,current,item,jid,queue,header):
+  batch_calls.append(req['mode']);header({'course':REQ['course'],'title':REQ['title'],'publication':'0','criteria':['Plan independently','Safety'],'scales':[['EXT','PRF','DEV','EMG'],['EXT+','EXT','PRF','DEV','EMG']]})
+  for e in req['students']:
+   sid=e['student_id']
+   if req['mode']=='inspect':
+    sent.append(list(e['codes']))
+    if len(e['codes'])!=2:item({'student_id':sid,'error':'This student has 2 criteria on the MySchool page (1. Plan independently; 2. Safety) but '+str(len(e['codes']))+' level(s) were given. Give one level per criterion, in that order. Nothing was saved.'});continue
+    item({'student_id':sid,'read_at':time.time(),'target_name':REQ['target_name'],'criteria':[{'label':'Plan independently','existing':'','chosen':e['codes'][0]},{'label':'Safety','existing':'','chosen':e['codes'][1]}],'existing':{'comment':''},'desired':{'comment':e['comment']}})
+   else:current(sid);item({'student_id':sid,'verified':True})
+  return ''
+ A.MYSCHOOL_BATCH_RUNNER=fake_two
+ pg.evaluate("window.postToMySchool(['CH-1'])")
+ dlg.get_by_text('This assignment has 2 criteria',exact=False).wait_for(timeout=15000)
+ picks=[dlg.get_by_label('MySchool level for Alex Example, criterion '+str(i),exact=True) for i in (1,2)]
+ shown=dlg.inner_text()
+ check('two criteria: the first read finds them and shows one dropdown each, named, instead of a typed-codes box',
+  all(p.count()==1 for p in picks) and '1. Plan independently' in shown and '2. Safety' in shown and dlg.locator('input[placeholder*="One level per criterion"]').count()==0,)
+ check('each dropdown starts at the student level from SF (Proficient -> PRF), and nothing is ready to save yet',[p.input_value() for p in picks]==['PRF','PRF'] and '0 ready to save' in shown and sent==[['PRF']])
+ check('a dropdown offers only that criterion\'s levels from MySchool',picks[0].locator('option').all_inner_texts()==['Choose a level','EXT','PRF','DEV','EMG'] and 'EXT+' in picks[1].locator('option').all_inner_texts())
+ picks[1].select_option('DEV')
+ dlg.get_by_role('button',name='Read MySchool',exact=True).click();dlg.get_by_text('1 ready to save',exact=False).wait_for(timeout=15000)
+ check('Read MySchool sends one level per criterion, in order',sent[-1]==['PRF','DEV'] and 'ready: '+REQ['target_name'] in dlg.inner_text() and '→ DEV' in dlg.inner_text())
+ picks[0].select_option('')
+ check('changing a level drops the preview; an unset level keeps the student out of the next read',not dlg.get_by_role('button',name='Save to MySchool',exact=True).is_visible())
+ n_sent=len(sent);dlg.get_by_role('button',name='Read MySchool',exact=True).click();dlg.get_by_text('Choose a level for each criterion first',exact=False).wait_for(timeout=15000)
+ check('a student with an unchosen level is not sent to MySchool',len(sent)==n_sent and 'Choose a level for each criterion' in dlg.inner_text())
+ picks[0].select_option('EXT')
+ dlg.get_by_role('button',name='Close',exact=True).click()
+ pg.evaluate("window.postToMySchool(['CH-1'])")
+ dlg.get_by_text('1 ready to save',exact=False).wait_for(timeout=15000)
+ check('choices and criteria are remembered for this assignment: reopening reads straight away with them',sent[-1]==['EXT','DEV'] and [p.input_value() for p in picks]==['EXT','DEV'])
+ dlg.get_by_label('I checked the assignment',exact=False).check();dlg.get_by_role('button',name='Save to MySchool',exact=True).click()
+ dlg.get_by_text('Verified saves: 1.',exact=False).wait_for(timeout=15000)
+ check('two-criterion save goes through the same confirmed save',batch_calls[-1]=='save')
  b.close()
 A.QUEUE._stop=True;server.shutdown()
 print(f'{sum(ok)}/{len(ok)} checks passed');sys.exit(0 if all(ok) else 1)
