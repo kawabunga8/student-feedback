@@ -67,6 +67,8 @@
     const name = make('input', 'collect-name'); name.value = src.student_hint || ''; name.placeholder = 'Student name (not found in the address: type it)';
     name.setAttribute('aria-label', 'Student name for the card');
     prev.append(row('Student', name));
+    if(src.identity === 'unverified') prev.append(make('p', 'status warn collect-unverified', 'Couldn\u2019t confirm which page OneNote opened' +
+      (src.requested_student ? ' (the address asked for ' + src.requested_student + '\u2019s page)' : '') + ': check the text is that student\u2019s work, then type their name.'));
     prev.append(row('Page', [src.section, src.page].filter(Boolean).join(' › ') || '(title not in the address)'));
     prev.append(row('Read', `${(pg.chars || 0).toLocaleString()} characters of typed text, read ${when(res.read_at)}.`));
     const note = row('Completeness', 'UNVERIFIED. ' + (res.completeness_note || '')); prev.append(note);
@@ -149,7 +151,7 @@
     const pageNo = key => (/^p(\d+)$/.exec(key) || [])[1] || key;
     current = {jobId: id, batch: true, assignment}; prev.replaceChildren(); prev.hidden = false; act.replaceChildren();
     const doneBefore = (j.items || []).filter(i => i.state === 'done' && i.delivered).length;
-    prev.append(make('p', 'status', `${got.length} ${noun}${got.length === 1 ? '' : 's'} read and waiting` + (doneBefore ? `, ${doneBefore} already added` : '') + (failed.length ? `, ${failed.length} ${failed.every(f => /^s\d+$/.test(f.key)) ? 'with no matching page (not submitted, or titled differently)' : 'could not be read'}` : '') + `. Tick the ${noun}s to add; each name must match the class list.`));
+    prev.append(make('p', 'status', `${got.length} ${noun}${got.length === 1 ? '' : 's'} read and waiting` + (doneBefore ? `, ${doneBefore} already added` : '') + (failed.length ? `, ${failed.length} ${failed.every(f => /^s\d+$/.test(f.key)) ? 'not found: the reason for each is below (not found does not prove nothing was handed in)' : 'could not be read'}` : '') + `. Tick the ${noun}s to add; each name must match the class list.`));
     if(isCsv) {
       const flagged = got.filter(d => !d.collect.match).length;
       if(flagged) prev.append(make('p', 'status warn collect-flagged', `${flagged} ${noun}${flagged === 1 ? ' is' : 's are'} flagged: not matched to the class list. They are left unticked; type the right name to add one.`));
