@@ -1,8 +1,8 @@
 """The Microsoft Form planned for an assignment: its student link and its questions, as saved in the Design step.
 
-Stage 2 of Forms in Setup (see docs/FORMS-CREATE-NOTES.md): the teacher lists the questions in SF, builds the Form (by hand
-for now), and pastes its student link; Create draft in Teams then puts that link in the student instructions. Nothing here
-contacts Forms. Mirrors formLinkProblem() and the question rules in ui/assignment.js.
+The teacher lists the questions in SF; SF builds the Form (forms_create.py, see docs/FORMS-CREATE-NOTES.md) or the teacher
+builds it by hand and pastes its student link; Create draft in Teams then puts that link in the student instructions.
+Nothing here contacts Forms. Mirrors formLinkProblem() and the question rules in ui/assignment.js.
 """
 import re
 from urllib.parse import urlsplit, parse_qs
@@ -16,6 +16,10 @@ _SHORT = re.compile(r"[A-Za-z0-9]{6,20}")
 
 
 class FormLinkError(ValueError):
+    pass
+
+
+class FormPlanError(ValueError):
     pass
 
 
@@ -83,4 +87,54 @@ def question_problems(qs):
                 out.append(f"Question {i} has more than {MAX_CHOICES} choices.")
             elif len({c.lower() for c in q["choices"]}) != len(q["choices"]):
                 out.append(f"Question {i} lists the same choice twice.")
+    return out
+
+
+MAX_TITLE = 90                                        # Forms' own limit on a Form title
+
+
+def plan(rec):
+    """What SF builds in Forms for an assignment record: {'title', 'questions'}. FormPlanError says what to fix first."""
+    rec = rec or {}
+    design = rec.get("design") or {}
+    if (design.get("submission") or {}).get("type") not in FORMS_TYPES:
+        raise FormPlanError("Set Students submit to Microsoft Forms first.")
+    title = " ".join(str(rec.get("title") or "").split())
+    if not title:
+        raise FormPlanError("Give the assignment a title first: the Form is named after it.")
+    if len(title) > MAX_TITLE:
+        raise FormPlanError(f"The title is over {MAX_TITLE} characters, the longest Forms allows. Shorten it first.")
+    qs = questions(design)
+    if not qs:
+        raise FormPlanError("Add the Form's questions first.")
+    problems = question_problems(qs)
+    if problems:
+        raise FormPlanError(" ".join(problems))
+    return {"title": title, "questions": qs}
+
+
+def response_link(form_id):
+    """The student link for a Form id (the id in the editor's address)."""
+    return student_link(f"https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id={form_id}")
+
+
+def differences(planned, found):
+    """What the Form read back from Forms gets wrong, compared with the plan: a list of short sentences (empty = matches).
+    found: {'title', 'questions': [...same shape as questions()...], 'settings': {'school_only', 'record_name', 'one_response'}}."""
+    out = []
+    if " ".join(str(found.get("title") or "").split()) != planned["title"]:
+        out.append("The Form's title doesn't match.")
+    got = found.get("questions") or []
+    if len(got) != len(planned["questions"]):
+        out.append(f"The Form has {len(got)} question(s); {len(planned['questions'])} were planned.")
+    for i, (want, have) in enumerate(zip(planned["questions"], got), 1):
+        for key, what in (("text", "wording"), ("kind", "answer type"), ("required", "Required setting"),
+                          ("choices", "choices"), ("multiple", "more-than-one-answer setting")):
+            if want[key] != have.get(key):
+                out.append(f"Question {i}: the {what} doesn't match.")
+    st = found.get("settings") or {}
+    for key, what in (("school_only", "Only people in your school can respond"), ("record_name", "Record name"),
+                      ("one_response", "One response per person")):
+        if st.get(key) is not True:
+            out.append(f"Settings: \u201c{what}\u201d isn't on.")
     return out

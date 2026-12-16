@@ -876,8 +876,9 @@
   });
   formsNote.append(csvText, csvWhere, csvOpenBtn); sub.append(formsNote);
 
-  // Microsoft Form: the questions planned for it and its student link. SF doesn't build the Form yet: the teacher builds it
-  // in Forms from this list and pastes its student link, which Create draft in Teams puts in the instructions.
+  // Microsoft Form: the questions planned for it and its student link. "Create the Form in Microsoft Forms" builds it from this
+  // list (forms_create.py, checked after a reload) and fills in the link; or the teacher builds it by hand and pastes the link.
+  // Create draft in Teams puts the link in the instructions.
   // The checks mirror forms_setup.py (student_link, question_problems).
   const FORM_TYPES = ['forms', 'forms_sharepoint'];
   function formLinkProblem(url) {
@@ -919,11 +920,65 @@
   }
   const formBox = make('div', 'form-setup'); sub.append(formBox);
   formBox.append(make('h4', '', 'Microsoft Form'),
-    make('p', 'hint', 'List the Form\u2019s questions here, then build the Form in Microsoft Forms with them. In its Settings keep \u201cOnly people in your school can respond\u201d and \u201cRecord name\u201d, and turn on \u201cOne response per person\u201d. Paste its student link below: Create draft in Teams puts the link in the instructions. The questions are saved with this assignment.'));
+    make('p', 'hint', 'List the Form\u2019s questions here, then click \u201cCreate the Form in Microsoft Forms\u201d: SF builds it in your Forms account (only people in your school can respond, names recorded, one response each), checks it, and fills in its student link. Nothing is sent to students. Or build it yourself and paste its student link. Create draft in Teams puts the link in the instructions.'));
   const dFormLink = field(formBox, 'Form link (for students)', input('https://forms.cloud.microsoft/r/\u2026'), '(Collect responses \u2192 Copy link)');
   dFormLink.addEventListener('input', () => { design.form.link = dFormLink.value.trim(); changed(); });
   refreshers.push(() => { dFormLink.value = design.form.link; });
   const formLinkNote = make('div', 'status form-link-note'); formBox.append(formLinkNote);
+  // Create the Form: a confirmation dialog, then one browser job (forms_create). On success the link is filled in and saved.
+  const formMake = make('div', 'design-actions form-make'), formMakeNote = make('p', 'status form-make-note'); formMakeNote.setAttribute('role', 'status');
+  const formDialog = make('dialog', 'teams-dialog'); formDialog.setAttribute('aria-label', 'Create the Microsoft Form');
+  formDialog.append(make('h3', '', 'Create the Form in Microsoft Forms'));
+  const formPreview = make('pre', 'teams-text-full'), formMessage = make('p', 'status'); formMessage.setAttribute('role', 'status');
+  const formConfirm = make('input'); formConfirm.type = 'checkbox';
+  const formConfirmLabel = make('label', '', ' I checked the title and the questions. Make this Form in my Forms account.'); formConfirmLabel.prepend(formConfirm);
+  let formBusy = false, formOwner = '', formVersion = 0, formSnapshot = '', formAgain = false;
+  const formGo = button('Make the Form', 'primary', () => makeForm());
+  const formAnother = button('Make another Form anyway', '', () => { formAgain = true; formAnother.hidden = true; makeForm(); }); formAnother.hidden = true;
+  const formClose = button('Close', '', () => { if(!formBusy) formDialog.close(); });
+  formDialog.append(formPreview, formMessage, formConfirmLabel, formGo, formAnother, formClose); document.body.append(formDialog);
+  formDialog.addEventListener('cancel', e => { if(formBusy) e.preventDefault(); });
+  formConfirm.onchange = () => { formGo.disabled = formBusy || !formConfirm.checked; };
+  const formCreate = button('Create the Form in Microsoft Forms\u2026', '', async () => {
+    formMakeNote.textContent = '';
+    const tq = tidyQuestions(), title = $('#atitle').value.trim();
+    if(!title) { formMakeNote.textContent = 'Give the assignment a title first: the Form is named after it.'; return; }
+    if(!tq.length || questionProblems(tq).length) { formMakeNote.textContent = tq.length ? 'Fix the questions first: ' + questionProblems(tq).join(' ') : 'Add the Form\u2019s questions first.'; return; }
+    const saved = await save(); if(!saved) { formMakeNote.textContent = 'Save the assignment and resolve any conflict first.'; return; }
+    formOwner = saved.id; formVersion = saved.version; formSnapshot = JSON.stringify(currentRecord()); formAgain = false;
+    formPreview.textContent = title + '\n\n' + tq.map((q, i) => (i + 1) + '. ' + q.text + '  (' + (q.kind === 'choice' ? (q.multiple ? 'choose any' : 'choose one') + ': ' + q.choices.join(' / ') : q.kind === 'long' ? 'long answer' : 'short answer') + (q.required ? ', required' : ', optional') + ')').join('\n');
+    formMessage.textContent = 'SF opens Microsoft Forms in its Chrome window, makes a new Form with this title and these questions, sets it so only people in your school can respond, names are recorded and each student answers once, then reloads it and checks everything. It isn\u2019t sent or shared: students get it through the link in the Teams assignment. This takes about a minute, longer with many questions.';
+    formConfirm.checked = false; formGo.disabled = true; formAnother.hidden = true; formConfirm.disabled = false;
+    formDialog.showModal();
+  });
+  formMake.append(formCreate); formBox.append(formMake, formMakeNote);
+  async function makeForm() {
+    if(formBusy || !formConfirm.checked) return;
+    if(record?.id !== formOwner || JSON.stringify(currentRecord()) !== formSnapshot || record.version !== formVersion) {
+      formGo.disabled = true; formMessage.textContent = 'The assignment changed. Close this and click Create the Form again.'; return;
+    }
+    formBusy = true; formGo.disabled = true; formConfirm.disabled = true; formCreate.disabled = true;
+    try {
+      const d = await postJSON('/api/jobs', {type:'forms_create', assignment:formOwner, version:formVersion, confirm:true, again:formAgain});
+      if(d.error) { formAnother.hidden = !/already made a Form/.test(d.error); throw Error(d.error); }
+      let result = null;
+      for(;;) {
+        const j = (await getJSON('/api/jobs/' + d.job.id)).job;
+        if(!j) throw Error('The job is unavailable. Check My forms in Microsoft Forms before trying again.');
+        if(['queued', 'running'].includes(j.state)) { formMessage.textContent = 'Making the Form in Microsoft Forms\u2026 Chrome is open for this; sign in there if asked. Nothing is sent to students.'; await sleep(1500); continue; }
+        result = j.drafts?.find(x => x.forms_create)?.forms_create;
+        if(j.state !== 'completed' || !result?.verified) throw Error(j.items?.find(x => x.state === 'failed')?.error || j.error || 'Making the Form stopped. Check My forms in Microsoft Forms.');
+        break;
+      }
+      const stillHere = record?.id === formOwner;
+      if(stillHere) { design.form.link = result.link; dFormLink.value = result.link; changed(); }
+      const kept = stillHere && await save();
+      formMessage.textContent = 'Made and checked in Forms: \u201c' + result.title + '\u201d, ' + result.questions + (result.questions === 1 ? ' question' : ' questions') + ', school only, names recorded, one response each. '
+        + (kept ? 'Its student link is filled in and saved.' : 'Its student link: ' + result.link + ' (paste it into Form link and save).') + ' To change the Form, edit it in Forms: ' + result.edit_url;
+      formMakeNote.textContent = 'Form made and checked. Edit it in Forms: ' + result.edit_url;
+    } catch(e) { formMessage.textContent = e.message; }
+    finally { formBusy = false; formCreate.disabled = false; formConfirm.disabled = false; formConfirm.checked = false; formGo.disabled = true; }
+  }
   formBox.append(make('div', 'd-label', 'Questions'));
   const qList = make('div', 'form-questions'), qNote = make('div', 'status form-q-note'), qActs = make('div', 'design-actions');
   // Questions in the task itself come first (numbered steps or lines ending in "?", e.g. from an imported Teams assignment),
@@ -1166,7 +1221,8 @@
     formsNote.hidden = !CSV_TYPES.includes(d.submission.type); showCsvWhere();
     formBox.hidden = !FORM_TYPES.includes(d.submission.type);
     const lp = d.form.link.trim() ? formLinkProblem(d.form.link) : '';
-    formLinkNote.textContent = !d.form.link.trim() ? 'No link yet. Create draft in Teams needs it.' : lp || 'Link looks right. It goes in the student instructions.';
+    formLinkNote.textContent = !d.form.link.trim() ? 'No link yet. Create the Form below, or paste its link. Create draft in Teams needs it.' : lp || 'Link looks right. It goes in the student instructions.';
+    formMake.hidden = !!d.form.link.trim();
     formLinkNote.classList.toggle('warn', !!lp);
     const tq = tidyQuestions(), qp = questionProblems(tq);
     qNote.textContent = qp.length ? qp.join(' ') : tq.length ? tq.length + (tq.length === 1 ? ' question.' : ' questions.') : '';
