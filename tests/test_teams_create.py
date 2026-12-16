@@ -16,7 +16,7 @@ req=C.payload(rec)
 check('only student-facing class, title and instructions cross the boundary',set(req)=={'class','title','instructions'} and 'PRIVATE' not in json.dumps(req))
 check('missing class refused',refuses(lambda:C.payload({**rec,'design':{}})))
 check('empty instructions refused',refuses(lambda:C.payload({**rec,'instructions':''})))
-check('Forms quiz cannot become ordinary assignment',refuses(lambda:C.payload({**rec,'design':{**rec['design'],'submission':{'type':'forms'}}}),'New quiz'))
+check('a Forms assignment without its student link is refused',refuses(lambda:C.payload({**rec,'design':{**rec['design'],'submission':{'type':'forms'}}}),'student link'))
 check('teacher-only focus marker refused',refuses(lambda:C.payload({**rec,'instructions':"Teacher's feedback focus (not shown to students): secret"})))
 check('live browser guard refuses launch',refuses(lambda:C.run(req),'switched off'))
 base='https://assignments.edu.cloud.microsoft/classes/11111111-1111-1111-1111-111111111111'

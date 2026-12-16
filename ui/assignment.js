@@ -86,18 +86,28 @@
     $$('.std').forEach(b => { const want = labels.includes(stdLabel(b)); if(b.checked !== want) { b.checked = want; fire(b, 'change'); } });
     const have = stdLabels(); return labels.filter(l => !have.includes(l));
   }
+  const TEAMS_DONE = "When you're finished, click Turn in in Teams.", FORMS_DONE = 'Complete the form (link attached).';
+  const OLD_FORMS_DONE = 'Complete the quiz and click Submit in Microsoft Forms.';     // the earlier default: still treated as a default, not the teacher's own wording
   const emptyDesign = () => ({purpose:'', directions:'', evidence:'', teamsClass:'', criteria:[],
-    submission:{type:'notebook', section:'Homework', page:'', files:'', completion:"When you're finished, click Turn in in Teams."},
+    submission:{type:'notebook', section:'Homework', page:'', files:'', completion:TEAMS_DONE},
+    form:{link:'', questions:[]},
     feedback:{mustAddress:'', myschool:'short', myschoolGuidance:''}, teacherNotes:''});
+  // A brand-new assignment starts with students handing in through a Microsoft Form (its responses are read from the CSV
+  // folder). Saved assignments keep whatever they had: normalize() still fills a missing type with the old default.
+  const newDesign = () => { const d = emptyDesign(); d.submission.type = 'forms'; d.submission.completion = FORMS_DONE; return d; };
+  const formQuestion = q => ({text:String(q && q.text || ''), kind:['long', 'short', 'choice'].includes(q && q.kind) ? q.kind : 'long',
+    required:!(q && q.required === false), choices:String(q && q.choices || ''), multiple:!!(q && q.multiple)});
   function normalize(d) {
     const e = emptyDesign(); d = d && typeof d === 'object' ? d : {};
+    const f = d.form && typeof d.form === 'object' ? d.form : {};
     return {...e, ...d, submission:{...e.submission, ...(d.submission || {})}, feedback:{...e.feedback, ...(d.feedback || {})},
+      form:{link:String(f.link || ''), questions:Array.isArray(f.questions) ? f.questions.map(formQuestion) : []},
       criteria:Array.isArray(d.criteria) ? d.criteria.map(c => ({text:c.text || '', evidence:c.evidence || '', standard:c.standard || ''})) : []};
   }
   const designHasContent = d => !!(d.purpose.trim() || d.directions.trim() || d.evidence.trim() || d.criteria.some(c => c.text.trim()) ||
                                     d.feedback.mustAddress.trim() || d.teacherNotes.trim());
 
-  let record = null, design = emptyDesign(), sources = {}, teams = null, savedCore = null;
+  let record = null, design = newDesign(), sources = {}, teams = null, savedCore = null;
   let selectionGeneration = 0, sessionGeneration = 0;
   const ownsSession = (generation, aid) => generation === sessionGeneration && record?.id === aid && sess.aid === aid;
   function currentRecord() {
@@ -296,7 +306,7 @@
   function newAssignment() {
     selectionGeneration++; sessionGeneration++; sess.busy = false;
     TEAMS = null; applyTeams();
-    record = null; design = emptyDesign(); sources = {}; teams = null; savedCore = null;
+    record = null; design = newDesign(); sources = {}; teams = null; savedCore = null;
     Object.assign(sess, {aid:'', version:null, path:'', sig:'', hold:false, loaded:false, err:''}); sessNote.replaceChildren(); clearCards();
     setField('#atitle', ''); setField('#rubric', ''); setField('#worksheet', ''); setStandards([]);
     keep.set('last-assignment', ''); pick.value = '';
@@ -565,7 +575,7 @@
     // and the design states no hand-in place or "click Turn in" line of its own.
     const w = /^Where to submit:[ \t]*(.*)$/im.exec(t);
     const m = w && /Class Notebook\s*→\s*([^→]+?)\s*→\s*(.+?)(?:\.(?:\s+|$)|\s+(?=Do all )|$)(.*)$/.exec(w[1].trim());     // the page ends at a full stop or before "Do all…"; what follows is the hand-in note
-    const sub = design.submission, own = sub.completion === emptyDesign().submission.completion ? '' : sub.completion;
+    const sub = design.submission, own = [TEAMS_DONE, FORMS_DONE, OLD_FORMS_DONE].includes(sub.completion) ? '' : sub.completion;
     let tail = '';
     if(m) {
       sub.type = 'notebook'; sub.section = m[1].trim(); sub.page = m[2].trim().replace(/^["“](.*)["”]$/, '$1');
@@ -865,6 +875,97 @@
     csvWhere.textContent = v.error ? v.error : 'CSV folder: ' + v.path;
   });
   formsNote.append(csvText, csvWhere, csvOpenBtn); sub.append(formsNote);
+
+  // Microsoft Form: the questions planned for it and its student link. SF doesn't build the Form yet: the teacher builds it
+  // in Forms from this list and pastes its student link, which Create draft in Teams puts in the instructions.
+  // The checks mirror forms_setup.py (student_link, question_problems).
+  const FORM_TYPES = ['forms', 'forms_sharepoint'];
+  function formLinkProblem(url) {
+    url = String(url || '').trim();
+    if(!url) return 'Paste the Form\u2019s student link (Collect responses \u2192 Copy link).';
+    let u; try { u = new URL(url); } catch(e) { return 'That isn\u2019t a web address.'; }
+    if(u.protocol !== 'https:' || !['forms.cloud.microsoft', 'forms.office.com'].includes(u.hostname) || u.username || u.password || u.port)
+      return 'Use a link from Microsoft Forms (forms.cloud.microsoft or forms.office.com).';
+    const path = u.pathname.replace(/\/+$/, ''), low = path.toLowerCase();
+    if(/\/designpage(v2)?\.aspx$/.test(low)) return 'That is the Form\u2019s editing link. Students need the link from Collect responses \u2192 Copy link.';
+    if(low === '/pages/responsepage.aspx') {
+      const ids = u.searchParams.getAll('id');
+      return ids.length === 1 && /^[A-Za-z0-9_-]{20,200}$/.test(ids[0]) ? '' : 'The Form link is missing its id. Copy it again from Collect responses.';
+    }
+    const m = /^\/r\/([^/]+)$/.exec(path);
+    return m && /^[A-Za-z0-9]{6,20}$/.test(m[1]) ? '' : 'That isn\u2019t a Form\u2019s student link. Copy it from Collect responses \u2192 Copy link.';
+  }
+  function formLink(url) {                           // the link as it goes into the instructions (same tidying as student_link)
+    const u = new URL(String(url).trim()), path = u.pathname.replace(/\/+$/, '');
+    return path.toLowerCase() === '/pages/responsepage.aspx' ? 'https://' + u.hostname + '/Pages/ResponsePage.aspx?id=' + u.searchParams.get('id') : 'https://' + u.hostname + path;
+  }
+  const tidyQuestions = () => design.form.questions.map(q => ({text:q.text.split(/\s+/).filter(Boolean).join(' '), kind:q.kind, required:q.required,
+    choices:q.kind === 'choice' ? q.choices.split('\n').map(c => c.split(/\s+/).filter(Boolean).join(' ')).filter(Boolean) : [], multiple:q.kind === 'choice' && q.multiple})).filter(q => q.text);
+  function questionProblems(qs) {
+    const out = [], seen = new Set();
+    if(qs.length > 40) out.push('More than 40 questions.');
+    qs.forEach((q, i) => {
+      const n = i + 1, key = q.text.toLowerCase();
+      if(q.text.length > 300) out.push('Question ' + n + ' is over 300 characters.');
+      if(seen.has(key)) out.push('Question ' + n + ' has the same wording as an earlier one, so their answers couldn\u2019t be told apart.');
+      seen.add(key);
+      if(q.kind === 'choice') {
+        if(q.choices.length < 2) out.push('Question ' + n + ' needs at least two choices.');
+        else if(q.choices.length > 20) out.push('Question ' + n + ' has more than 20 choices.');
+        else if(new Set(q.choices.map(c => c.toLowerCase())).size !== q.choices.length) out.push('Question ' + n + ' lists the same choice twice.');
+      }
+    });
+    return out;
+  }
+  const formBox = make('div', 'form-setup'); sub.append(formBox);
+  formBox.append(make('h4', '', 'Microsoft Form'),
+    make('p', 'hint', 'List the Form\u2019s questions here, then build the Form in Microsoft Forms with them. In its Settings keep \u201cOnly people in your school can respond\u201d and \u201cRecord name\u201d, and turn on \u201cOne response per person\u201d. Paste its student link below: Create draft in Teams puts the link in the instructions. The questions are saved with this assignment.'));
+  const dFormLink = field(formBox, 'Form link (for students)', input('https://forms.cloud.microsoft/r/\u2026'), '(Collect responses \u2192 Copy link)');
+  dFormLink.addEventListener('input', () => { design.form.link = dFormLink.value.trim(); changed(); });
+  refreshers.push(() => { dFormLink.value = design.form.link; });
+  const formLinkNote = make('div', 'status form-link-note'); formBox.append(formLinkNote);
+  formBox.append(make('div', 'd-label', 'Questions'));
+  const qList = make('div', 'form-questions'), qNote = make('div', 'status form-q-note'), qActs = make('div', 'design-actions');
+  // Questions in the task itself come first (numbered steps or lines ending in "?", e.g. from an imported Teams assignment),
+  // then "What to hand in", then the success criteria. The teacher edits the result; nothing is sent anywhere.
+  function questionsInText(text) {
+    return String(text || '').split('\n').map(x => x.trim())
+      .filter(x => /^(\d{1,2}[.)]|[-*\u2022])\s+\S/.test(x) || /\?\s*$/.test(x))
+      .map(x => x.replace(/^(\d{1,2}[.)]|[-*\u2022])\s+/, '').trim()).filter(x => x.length > 3);
+  }
+  const fillBtn = button('Fill questions from the task', '', () => {
+    const inTask = questionsInText(design.directions).length ? questionsInText(design.directions) : questionsInText(design.purpose);
+    const from = inTask.length ? inTask : lines(design.evidence).length ? lines(design.evidence) : design.criteria.map(c => c.text.trim()).filter(Boolean);
+    if(!from.length) { qNote.textContent = 'Nothing to fill from yet: add the task\u2019s directions (or choose it from Teams), Required evidence or success criteria.'; return; }
+    design.form.questions = from.map(text => formQuestion({text})); renderQuestions(); changed();
+  });
+  qActs.append(button('+ Add question', '', () => { design.form.questions.push(formQuestion({})); renderQuestions(); changed(); qList.querySelector('.form-q:last-child input')?.focus(); }), fillBtn);
+  formBox.append(qList, qActs, qNote);
+  function renderQuestions() {
+    const qs = design.form.questions;
+    qList.replaceChildren(...qs.map((q, i) => {
+      const n = i + 1, r = make('div', 'form-q');
+      const t = input('Question'); t.value = q.text; t.setAttribute('aria-label', 'Form question ' + n);
+      const k = select([['long', 'Long answer'], ['short', 'Short answer'], ['choice', 'Choice']]); k.value = q.kind; k.setAttribute('aria-label', 'Answer type for question ' + n);
+      const req = make('input'); req.type = 'checkbox'; req.checked = q.required; req.setAttribute('aria-label', 'Question ' + n + ' is required');
+      const reqL = make('label', 'form-q-check'); reqL.append(req, ' Required');
+      const ch = area('One choice per line', 3); ch.value = q.choices; ch.setAttribute('aria-label', 'Choices for question ' + n + ', one per line'); ch.hidden = q.kind !== 'choice';
+      const mul = make('input'); mul.type = 'checkbox'; mul.checked = q.multiple; mul.setAttribute('aria-label', 'Question ' + n + ' allows more than one answer');
+      const mulL = make('label', 'form-q-check'); mulL.append(mul, ' More than one answer'); mulL.hidden = q.kind !== 'choice';
+      const move = (to) => { qs.splice(to, 0, qs.splice(i, 1)[0]); renderQuestions(); changed(); };
+      const up = button('\u2191', 'd-remove', () => move(i - 1)); up.disabled = i === 0; up.setAttribute('aria-label', 'Move question ' + n + ' up');
+      const down = button('\u2193', 'd-remove', () => move(i + 1)); down.disabled = i === qs.length - 1; down.setAttribute('aria-label', 'Move question ' + n + ' down');
+      const x = button('Remove', 'd-remove', () => { qs.splice(i, 1); renderQuestions(); changed(); }); x.setAttribute('aria-label', 'Remove question ' + n);
+      t.oninput = () => { q.text = t.value; changed(); };
+      k.onchange = () => { q.kind = k.value; ch.hidden = mulL.hidden = q.kind !== 'choice'; changed(); };
+      req.onchange = () => { q.required = req.checked; changed(); };
+      ch.oninput = () => { q.choices = ch.value; changed(); };
+      mul.onchange = () => { q.multiple = mul.checked; changed(); };
+      const head = make('div', 'form-q-head'); head.append(make('span', 'form-q-num', n + '.'), t, k, reqL, up, down, x);
+      r.append(head, ch, mulL); return r;
+    }));
+    if(!qs.length) qList.append(make('p', 'status', 'No questions yet.'));
+  }
   let csvShown = '';
   async function showCsvWhere() {
     const aid = record && record.id;
@@ -878,11 +979,11 @@
     csvWhere.textContent = v.error ? v.error : 'CSV folder: ' + v.path + (v.exists ? '' : ' (made when you save or open it)');
   }
   dType.addEventListener('change', () => {
-    const teamsDone = "When you're finished, click Turn in in Teams.", formsDone = 'Complete the quiz and click Submit in Microsoft Forms.';
+    const teamsDone = TEAMS_DONE, formsDone = FORMS_DONE, isForms = c => c === formsDone || c === OLD_FORMS_DONE;
     const sub = design.submission;
-    if(sub.type === 'none') { if(sub.completion === teamsDone || sub.completion === formsDone) sub.completion = ''; }
-    else if(sub.type === 'forms' && (!sub.completion || sub.completion === teamsDone)) sub.completion = formsDone;
-    else if(sub.type !== 'forms' && (!sub.completion || sub.completion === formsDone)) sub.completion = teamsDone;
+    if(sub.type === 'none') { if(sub.completion === teamsDone || isForms(sub.completion)) sub.completion = ''; }
+    else if(sub.type === 'forms' && (!sub.completion || sub.completion === teamsDone || sub.completion === OLD_FORMS_DONE)) sub.completion = formsDone;
+    else if(sub.type !== 'forms' && (!sub.completion || isForms(sub.completion))) sub.completion = teamsDone;
     dCompletion.value = design.submission.completion; changed();
   });
 
@@ -914,7 +1015,7 @@
     if(!designHasContent(design) || !design.teamsClass || !$('#atitle').value.trim()) {
       setNote('Add a title, student task and intended Teams class first.', true); return;
     }
-    if(['forms', 'forms_sharepoint'].includes(design.submission.type)) { setNote('Forms quizzes need New quiz in Teams. This prototype creates ordinary assignments only.', true); return; }
+    if(FORM_TYPES.includes(design.submission.type) && formLinkProblem(design.form.link)) { setNote('Add the Form\u2019s student link in Submission setup first: the draft links to it. ' + formLinkProblem(design.form.link), true); return; }
     useInSetup();
     if(splitRubric($('#rubric').value).instructions !== studentInstructions().trim()) {
       setNote('Use this design in Setup before creating the draft.', true); return;
@@ -995,7 +1096,7 @@
     const where = [];
     if(['notebook', 'both'].includes(s.type)) where.push('Class Notebook → ' + (s.section.trim() || 'Homework') + ' → "' + (page || 'the page your teacher sent') + '". Use the page your teacher sent you and keep its title.');
     if(['teams', 'both'].includes(s.type)) where.push('attach your work to this assignment in Teams' + (s.files.trim() ? ' (' + s.files.trim() + ')' : '') + '.');
-    if(['forms', 'forms_sharepoint'].includes(s.type)) where.push('complete the Microsoft Forms quiz linked in this Teams assignment.');
+    if(FORM_TYPES.includes(s.type)) where.push(formLinkProblem(d.form.link) ? 'complete the Microsoft Form linked in this Teams assignment.' : 'complete this Microsoft Form: ' + formLink(d.form.link));
     if(['sharepoint', 'forms_sharepoint'].includes(s.type)) where.push('submit your work in the SharePoint form linked in this Teams assignment.');
     if(where.length) parts.push('Where to submit: ' + where.join(' Also ') + (s.completion.trim() ? '\n' + s.completion.trim() : ''));
     else if(s.completion.trim()) parts.push(s.completion.trim());
@@ -1063,6 +1164,14 @@
     dSection.closest('.d-field').hidden = dPage.closest('.d-field').hidden = !['notebook', 'both'].includes(d.submission.type);
     dFiles.closest('.d-field').hidden = !['teams', 'both'].includes(d.submission.type);
     formsNote.hidden = !CSV_TYPES.includes(d.submission.type); showCsvWhere();
+    formBox.hidden = !FORM_TYPES.includes(d.submission.type);
+    const lp = d.form.link.trim() ? formLinkProblem(d.form.link) : '';
+    formLinkNote.textContent = !d.form.link.trim() ? 'No link yet. Create draft in Teams needs it.' : lp || 'Link looks right. It goes in the student instructions.';
+    formLinkNote.classList.toggle('warn', !!lp);
+    const tq = tidyQuestions(), qp = questionProblems(tq);
+    qNote.textContent = qp.length ? qp.join(' ') : tq.length ? tq.length + (tq.length === 1 ? ' question.' : ' questions.') : '';
+    qNote.classList.toggle('warn', qp.length > 0);
+    fillBtn.hidden = tq.length > 0;
     dPage.placeholder = $('#atitle').value.trim() || 'Same as the assignment name';
     const setupIns = splitRubric($('#rubric').value).instructions;
     syncNote.textContent = !has ? 'No design yet.' + (setupIns ? ' This assignment’s instructions are in Setup (for example, imported from Teams): start from them, or leave the design empty.' : '')
@@ -1072,7 +1181,7 @@
     useBtn.disabled = !has; startBtn.hidden = has || !setupIns;
     updateBar();
   }
-  function renderDesign() { refreshers.forEach(f => f()); syncMirrors(); renderCriteria(); changed(); }
+  function renderDesign() { refreshers.forEach(f => f()); syncMirrors(); renderCriteria(); renderQuestions(); changed(); }
   $$('nav.steps .step')[0].addEventListener('click', () => { syncMirrors(); renderCriteria(); changed(); });
 
   // ------------------------------------------------------------------ assessment session (saved automatically)

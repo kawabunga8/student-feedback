@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from urllib.parse import urlsplit
+import forms_setup
 import teams_read as T
 
 
@@ -16,8 +17,14 @@ class DraftError(ValueError):
 def payload(rec):
     """Only saved student-facing fields cross the browser boundary."""
     design = rec.get('design') or {}
-    if (design.get('submission') or {}).get('type') == 'forms':
-        raise DraftError('Forms quizzes need the New quiz flow; this prototype creates ordinary assignments only.')
+    if (design.get('submission') or {}).get('type') in forms_setup.FORMS_TYPES:
+        # An ordinary assignment whose instructions link to the Form (not a Teams "New quiz", which is not automated).
+        try:
+            link = forms_setup.student_link((design.get('form') or {}).get('link'))
+        except forms_setup.FormLinkError as e:
+            raise DraftError(f'Add the Form’s student link in Design → Submission setup first. {e}') from None
+        if link not in str(rec.get('instructions') or ''):
+            raise DraftError('The saved instructions don’t include the Form’s link. Use the design in Setup and save, then try again.')
     data = {'class': str(design.get('teamsClass') or '').strip(),
             'title': str(rec.get('title') or '').strip(), 'instructions': str(rec.get('instructions') or '').strip()}
     for key, limit in (('class', 200), ('title', 300), ('instructions', 20000)):
