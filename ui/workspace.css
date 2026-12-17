@@ -101,3 +101,4 @@ label,.d-label{font-size:12px;font-weight:650;margin-bottom:7px;color:var(--ink)
 .myschool-criteria{display:grid;gap:6px;margin:6px 0 4px}.myschool-criterion{display:grid;grid-template-columns:1fr 150px;gap:10px;align-items:center;font-weight:400;font-size:13px;margin:0}.myschool-criterion select{padding:6px 8px}
 @media(max-width:700px){.myschool-criterion{grid-template-columns:1fr}}
 .form-make[hidden]{display:none}.form-make-note:empty{display:none}
+.open-elsewhere{margin:8px 0;padding:10px 12px;border-radius:10px;background:#fff4e5}.open-elsewhere[hidden]{display:none}

@@ -1250,6 +1250,25 @@
   const sessLine = make('div', 'asg-session'); sessLine.setAttribute('role', 'status');
   barStatus.after(sessLine);
   const sessNote = make('div', 'sess-note'); sessLine.after(sessNote);
+  // Open elsewhere: every SF page reports which assignment it shows (/api/presence). Two pages on the same assignment each keep
+  // their own record of what was posted and saved and can't see the other's, so the records drift apart (a Teams post known
+  // only to one, a MySchool save only to the other). While another page has it open: a warning, and posting is paused.
+  const elsewhereNote = make('div', 'status warn open-elsewhere'); elsewhereNote.setAttribute('role', 'alert'); elsewhereNote.hidden = true;
+  sessLine.before(elsewhereNote);
+  const tabId = ((crypto.randomUUID && crypto.randomUUID()) || (Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2))).replace(/[^A-Za-z0-9]/g, '').slice(0, 32);
+  let elsewhere = 0, reportedFor = null;
+  const ELSEWHERE = 'This assignment is also open in another Student Feedback tab, window or browser. Each page keeps its own record of what was posted and saved, and can\u2019t see the other\u2019s. Close the other page (or this one) and reload the one you keep. Posting to Teams and MySchool, messaging and adding Teams attachments are paused here until then.';
+  function showElsewhere() { elsewhereNote.hidden = !elsewhere; elsewhereNote.textContent = elsewhere ? '\u26a0 ' + ELSEWHERE : ''; }
+  async function reportPresence() {
+    const aid = record?.id || ''; reportedFor = aid;
+    try { const d = await postJSON('/api/presence', {tab:tabId, assignment:aid}); if(!d.error && (record?.id || '') === aid) elsewhere = d.others || 0; }
+    catch(e) { /* the app isn't reachable: keep the last answer */ }
+    showElsewhere(); return elsewhere;
+  }
+  setInterval(() => { if((record?.id || '') !== reportedFor) reportPresence(); }, 1000);     // a different assignment: at once
+  setInterval(reportPresence, 8000);
+  addEventListener('pagehide', () => { try { fetch('/api/presence', {method:'POST', keepalive:true, headers:{'Content-Type':'application/json'}, body:JSON.stringify({tab:tabId, assignment:'', leaving:true})}); } catch(e) {} });
+  window.feedbackAssignment.openElsewhere = () => elsewhere;
   // The saved folder is fixed on the first save. If the assignment's course or term no longer matches the folder, say so and offer the move.
   const folderWarn = make('div', 'asg-session warn'); folderWarn.hidden = true; folderWarn.setAttribute('role', 'alert'); sessNote.after(folderWarn);
   function renderFolderWarn() {
@@ -1353,6 +1372,7 @@
     } finally { autoBusy = false; }
   };
   window.feedbackAssignment.saveForPosting = async () => {
+    if(record?.id && await reportPresence() > 0) throw Error(ELSEWHERE + ' Nothing was posted.');
     const generation = sessionGeneration, owner = record?.id;
     await flushSession();
     return ownsSession(generation, owner) && !!record && !dirty() && sess.loaded && !sess.hold && !sess.err && sess.sig === JSON.stringify(collect());
