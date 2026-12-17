@@ -674,10 +674,31 @@ CONSENT_BLOCK = re.compile(r"about\s+this\s+reflection\b.*?type\s+yes\s+or\s+no\
 HEADING_LINE = re.compile(
     r"^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week"
     r"|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$", re.I)
-NUMBERED_PROMPT = re.compile(r"^\s*\d{1,2}[.)]\s+(\S.*)$")
+NUMBERED_PROMPT = re.compile(r"^\s*\d{1,2}[.)]\s*([A-Za-z].*)$")      # "1. What…" and "1.What…" ("1.5 hours" is not a prompt)
+# "1. The moment — Describe one specific moment…": a short label, a dash, then the prompt itself.
+LABELLED_PROMPT = re.compile(r"^([A-Za-z][\w &'\u2019/]{0,40}?)\s+[\u2013\u2014-]\s+(\S.*)$")
+# A page title such as "Christmas Vibes Reflection" (the EarMaster title with "Week of" is matched by NO_CONTENT_LINE).
+TITLE_LINE = re.compile(r"^\s*[A-Za-z][\w &'\u2019\-]{0,60}\s+reflection\s*:?\s*$", re.I)
 QUESTION_START = re.compile(r"^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b", re.I)
 IMPERATIVE_START = re.compile(r"^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b", re.I)
 ADDRESSES_READER = re.compile(r"\b(you|your|our|this week|next week|last week)\b", re.I)
+
+
+def _prompt_body(body):
+    if len(body.split()) < 4:
+        return False
+    if QUESTION_START.match(body):
+        return "?" in body
+    return bool(IMPERATIVE_START.match(body)) and bool(ADDRESSES_READER.search(body))
+
+
+def _labelled_prompt_body(rest):
+    """After "Label — ": an instruction or question to the reader, or a lead-in sentence followed by a question to them
+    ("You performed live… What was different…? Did it change how you played?")."""
+    if _prompt_body(rest):
+        return True
+    asks = [s for s in re.split(r"(?<=[.?!])\s+", rest) if QUESTION_START.match(s) and s.rstrip().endswith("?")]
+    return bool(asks) and bool(ADDRESSES_READER.search(rest))
 
 
 def looks_like_prompt(line):
@@ -686,11 +707,10 @@ def looks_like_prompt(line):
     if not m:
         return False
     body = m.group(1).strip()
-    if len(body.split()) < 4:
-        return False
-    if QUESTION_START.match(body):
-        return "?" in body
-    return bool(IMPERATIVE_START.match(body)) and bool(ADDRESSES_READER.search(body))
+    if _prompt_body(body):
+        return True
+    lab = LABELLED_PROMPT.match(body)
+    return bool(lab) and len(lab.group(1).split()) <= 5 and _labelled_prompt_body(lab.group(2).strip())
 
 
 def substantive_work(work):
@@ -703,7 +723,7 @@ def substantive_work(work):
     text = CONSENT_BLOCK.sub("", text)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     lines = [ln for ln in lines if not NO_CONTENT_LINE.match(ln) and not CONSENT_ANSWER_LINE.match(ln)
-             and not HEADING_LINE.match(ln) and not looks_like_prompt(ln)]
+             and not HEADING_LINE.match(ln) and not TITLE_LINE.match(ln) and not looks_like_prompt(ln)]
     return bool(lines)
 
 

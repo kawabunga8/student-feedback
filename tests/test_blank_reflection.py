@@ -32,6 +32,14 @@ NEWER = ("\n\nLook back at last week\n\n1. Did you reach the goal you set last w
          "7. Did anything besides your playing affect your scores, like lag, earbuds or your device?\n\n"
          "8. Where to next? What will you work on next week?\n\n{a3}")
 
+LABELLED = ("Winter Concert Reflection\n\n"
+            "1.The moment — Describe one moment from your performance (a cue, a hard passage, a look between players) "
+            "rather than \"it went fine.\"\n\n{a1}"
+            "2.Balance & sound — How did your group's instruments and parts fit together? What would you change next time?\n\n"
+            "3.Listeners — You played for people passing by, not a seated audience. What felt different from a concert? "
+            "Did it change how you played?\n\n"
+            "4.Growth — Compare your first performance with your second. What changed between the two?\n\n{a2}")
+
 
 def page(tpl, consent="", **a):
     fill = {k: (a.get(k, "") + "\n\n") if a.get(k) else "" for k in ("a1", "a2", "a3")}
@@ -53,6 +61,15 @@ cases = [
     ("newer, answer after the last prompt", page(NEWER, a3="Next week I will try minor scales."), True),
     ("a student's own numbered list is an answer, not a prompt", page(NOV23, a1="1. Rhythm Clapback\n2. Sight Reading"), True),
     ("plain text with no template at all", "I practised for 20 minutes and my score went up.", True),
+    # A journal page whose prompts are "N.Label — prompt" (no space after the number, a short label, then a dash) under a
+    # plain title. Invented wording in the layout of a band performance reflection.
+    ("blank labelled template (\"1.Label — …\")", LABELLED.format(a1="", a2=""), False),
+    ("blank labelled template, spaced numbers and en dashes", LABELLED.replace("—", "–").replace("1.T", "1. T").replace("2.B", "2. B").format(a1="", a2=""), False),
+    ("labelled template, answer to the first prompt only", LABELLED.format(a1="We lost count in bar 9, so the drummer clapped us back in.\n\n", a2=""), True),
+    ("labelled template, answer after the last prompt", LABELLED.format(a1="", a2="We sounded louder in the gym than in the hall.\n\n"), True),
+    ("a student's labelled numbered answer is not a prompt", "Concert Reflection\n\n1. Balance — our group sounded full because we had two trombones.", True),
+    ("a line starting '1.5 hours' is an answer", "Concert Reflection\n\n1.5 hours of practice with my section this week.", True),
+    ("a title alone is not an answer, a sentence under it is", "Concert Reflection\n\nI liked playing for the younger students.", True),
 ]
 for name, text, want in cases:
     check(f"{name}: substantive_work is {want}", app.substantive_work(text) is want)
