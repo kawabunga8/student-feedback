@@ -2213,6 +2213,27 @@ def _run_teams_create_job(queue, job):
         queue.item_finished(job, nxt['idx'], nxt['key'], 'failed', error=message[:300])
 
 
+# Which SF pages (tabs, windows or browsers) have which assignment open. Each page reports its random tab id and the
+# assignment it shows every few seconds; one not heard from for PRESENCE_TTL seconds is gone. In memory only.
+PRESENCE, PRESENCE_TTL, _presence_lock = {}, 30, threading.Lock()
+_TAB_ID = re.compile(r"[A-Za-z0-9]{8,40}")
+
+
+def presence(tab, assignment, leaving=False, now=None):
+    """Record that page `tab` shows `assignment` (or has closed), and return how many other pages show the same one."""
+    if not _TAB_ID.fullmatch(str(tab or "")):
+        raise ValueError("Bad tab id.")
+    assignment = str(assignment or "")[:80]
+    now = time.time() if now is None else now
+    with _presence_lock:
+        for t in [t for t, (_, seen) in PRESENCE.items() if now - seen > PRESENCE_TTL]:
+            del PRESENCE[t]
+        PRESENCE.pop(tab, None)
+        if not leaving and assignment:
+            PRESENCE[tab] = (assignment, now)
+        return sum(1 for t, (a, _) in PRESENCE.items() if t != tab and a == assignment) if assignment and not leaving else 0
+
+
 FORMS_CREATE_RUNNER = lambda req, authorize, progress: browser_pilot_runner(req, authorize, 'forms_create.py', forms_create.FormsError, 'Microsoft Form', write_timeout=600, on_progress=progress)
 FORMS_CLAIMS = 'forms-create-claims.json'          # per assignment: the job that made (or is making) its Form, and that Form's id
 
@@ -3438,6 +3459,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.headers.get("Content-Type", "").startswith("application/json") or \
                 (origin and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")):
             return self._send(403, {"error": "forbidden"})
+        if self.path == "/api/presence":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                b = json.loads(self.rfile.read(min(n, 2000)) or b"{}")
+                return self._send(200, {"others": presence(b.get("tab"), b.get("assignment"), b.get("leaving") is True)})
+            except (ValueError, TypeError, AttributeError):
+                return self._send(200, {"error": "Bad presence report."})
         if self.path == "/api/parse":
             p = {}
             try:
