@@ -28,6 +28,10 @@ r = judge("Extending", "I surveyed forty people first")
 check("an invented quote drops the level", r["level"] == lt.NONE and "not in the work" in r["why"], r)
 r = judge("Developing", "Explain who it is for", work=WORK + " Explain who it is for and why.")
 check("quoting the assignment itself drops the level", r["level"] == lt.NONE and "own words" in r["why"], r)
+check("punctuation and spacing differences don't lose a real quote", judge("Proficient", "she cannot bend down; so I put it")["level"] == "Proficient")
+check("an ellipsis quote needs every piece in the work", judge("Proficient", "she cannot bend down ... a tall hook")["level"] == "Proficient"
+      and judge("Proficient", "she cannot bend down ... a solar panel")["level"] == lt.NONE)
+check("part of a word doesn't count as a quote", judge("Proficient", "not bend dow")["level"] == lt.NONE)
 n = len(asked)
 check("a blank page is not sent to the model", judge("Extending", "x", work="")["level"] == lt.NONE and len(asked) == n)
 check("an unknown level is refused", judge("Excellent", "she cannot bend down")["level"] == lt.NONE)
@@ -63,5 +67,16 @@ with contextlib.redirect_stdout(io.StringIO()):
     lt.main(["suggest", str(sess), "--standards", "1", "--out", str(trial2)])
 check("a saved session is read with its own instructions, and blank pages are left out",
       list(csv.reader(open(trial2 / "my_levels.csv")))[1:] == [["Alpha Test", ""]] and "Alpha Test" in (trial2 / "pieces.txt").read_text())
+
+import argparse
+answers = iter(["zzz", "q"])
+with contextlib.redirect_stdout(io.StringIO()):
+    lt.level(argparse.Namespace(trial=str(trial2)), ask=lambda q: next(answers))
+check("guided levelling can be stopped without saving a bad answer", list(csv.reader(open(trial2 / "my_levels.csv")))[1] == ["Alpha Test", ""])
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    lt.level(argparse.Namespace(trial=str(trial2)), ask=lambda q: "p")
+check("guided levelling shows the work, saves the answer and compares",
+      WORK in out.getvalue() and list(csv.reader(open(trial2 / "my_levels.csv")))[1] == ["Alpha Test", "P"] and "1 of 1 the same" in out.getvalue(), out.getvalue()[-200:])
 
 print(f"\n{sum(ok_all)}/{len(ok_all)} passed"); sys.exit(0 if all(ok_all) else 1)
