@@ -231,4 +231,6 @@ Real student data never goes in this repo (it is public). Everything identified 
 5. `scrub` makes de-identified copies and `review-sidebyside.html` (yellow = replaced, orange = flagged for you to check). `publish --approve S07 S12` copies approved ones to `data/`; cases with flags need `--approve-flagged` after you check them by hand.
 6. When the course is over: `python3 earmaster_intake.py delete --vault /Volumes/StudentVault` clears `data/`, then the vault (key first). Also delete the disk image file.
 
+If the reflections are already in the Student Feedback app (both weeks), use `app_to_vault.py` instead of `make-key` and copying files by hand: `python3 app_to_vault.py key /Volumes/StudentVault` makes key.csv (check consent, grade and EarMaster names in it), then `python3 app_to_vault.py reflections /Volumes/StudentVault` copies consenting students' pages into `nov23/` and `nov30/`. `python3 app_to_vault.py earmaster /Volumes/StudentVault` builds each week's `earmaster.csv` from the per-student exports in ~/Desktop/EarMasterCSV (consenting students only). Then run `intake`, `run` and `scrub` on `/Volumes/StudentVault/nov23` and `/Volumes/StudentVault/nov30`. Test: `python3 tests/test_app_to_vault.py`.
+
 Test it only with invented students: `python3 tests/test_intake.py`.
