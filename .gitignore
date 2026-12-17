@@ -27,3 +27,6 @@ quality-reports/
 
 # Real student data (de-identified copies from the intake script). Never commit.
 data/
+
+# Written by tests/test_blank_reflection.py on every run and read by tests/test_blank_reflection.js.
+tests/_blank_cases.json
