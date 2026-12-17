@@ -40,6 +40,8 @@ If UI actions do nothing, refresh the observed state and try a supported alterna
 
 Use `https://rcs.myschoolmanagement.com/` and Staff SSO. Navigate through Assignments/Grade grid to the intended course/assignment and its Assessment view. The app accepts the assignment address shaped as:
 
+MySchool's course picker uses the full subject name, not the Teams shorthand: searching "CS10" returns nothing, but "Computer Studies" surfaces "G Q1/Q2 Computer Studies 10" and "G Q3/Q4 Computer Studies 10" (confirmed live 2026-12-16). When a course search comes up empty, retry with the subject's plain-English name before concluding the course isn't in MySchool.
+
 `https://rcs.myschoolmanagement.com/content/assignment/assignment_edit.php?exercise_id=…`
 
 Verify the course, title, publication state and student/criteria read from that assignment. Extra parameters, another host or a guessed exercise ID are not equivalent destinations. Viewing the assessment does not authorize Save, Graded, Publish or student email changes.

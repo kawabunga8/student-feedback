@@ -44,3 +44,5 @@ Report counts by destination, skip reasons, uncertain outcomes and required teac
 ## Evidence limits
 
 The repository records a live Teams/MySchool run for 18 students on a single-criterion ICT 9 assignment on 2026-11-03. That does not validate every layout, multi-criterion MySchool assignment, notification behavior or later code change. Consult current tests and receipts rather than treating that run as blanket verification.
+
+A second live MySchool-only run: 8 students, single-criterion Computer Studies 10 assignment ("Stage 2 – Define & Ideate"), 2026-12-16. All 8 saved and verified ("Verified saves: 8. All selected saves were verified."). Teams posting was not exercised in that run. This still does not cover multi-criterion MySchool assignments or Teams Return in the same session.
