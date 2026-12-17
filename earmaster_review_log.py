@@ -3,7 +3,7 @@
     python3 earmaster_review_log.py earmaster_cases/                       (writes earmaster_review_log.csv here)
     python3 earmaster_review_log.py /Volumes/StudentVault/cases --out /Volumes/StudentVault/review_log.csv   (real cases: keep it in the vault)
 
-Fills case_id, method and, if the case has the coded fields prompts_answered and prompts_on_page, "prompts answered" (e.g. 5/7).
+Fills case_id, method and, if the case has the coded fields prompts_answered and prompts_on_page, "prompts answered" (e.g. 5 of 7; not 5/7, which Excel turns into a date).
 You fill in the rest by hand. Columns follow earmaster_review_log_template.csv. Will not overwrite an existing file.
 """
 import argparse
@@ -19,7 +19,7 @@ METHODS = ["AI", "rules"]
 
 def prompts_text(case):
     a, n = case.get("prompts_answered"), case.get("prompts_on_page")
-    return f"{a}/{n}" if isinstance(a, int) and isinstance(n, int) and not isinstance(a, bool) and not isinstance(n, bool) else ""
+    return f"{a} of {n}" if isinstance(a, int) and isinstance(n, int) and not isinstance(a, bool) and not isinstance(n, bool) else ""
 
 
 def rows_for(cases, header):

@@ -15,7 +15,7 @@ rows = list(csv.reader(open(out)))
 h = rows[0]
 check("1 header has the proposal's checklist columns", [c.split(" ")[0] for c in h] == ["case_id", "method", "prompts_answered", "accurate_to_data", "factual_errors", "linked_to_student_goal", "one_concrete_next_practice_step", "levels_targeted", "person_level_praise_present", "data_named", "what_shingo_changed", "review_minutes", "coding_minutes", "verdict"], h)
 check("2 two rows per case, AI then rules", [(r[0], r[1]) for r in rows[1:]] == [("S01", "AI"), ("S01", "rules"), ("S02", "AI"), ("S02", "rules")], rows[1:])
-check("3 prompts answered is filled from the coded fields", rows[1][2] == rows[2][2] == "5/7")
+check("3 prompts answered is filled from the coded fields", rows[1][2] == rows[2][2] == "5 of 7")
 check("4 a case without coded fields is left blank, not guessed", rows[3][2] == "" and rows[4][2] == "")
 check("5 every other column starts empty", all(c == "" for r in rows[1:] for c in r[3:]))
 try: R.main([str(tmp), "--out", str(out)]); kept = False
