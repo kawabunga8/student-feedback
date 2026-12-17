@@ -545,6 +545,9 @@
     // The open assignment's session folder (relative to Assessment), for refusing to load another assignment's folder into it:
     // null when no assignment is open, '' while its session is still opening.
     sessionFolder: () => !record ? null : (sess.loaded && !sess.busy && sess.aid === record.id && sess.path) ? sess.path : '',
+    // The open assignment's saved course as a #course value: null when no assignment is open, '' when it has no course
+    // (or its course is not in Course Hub's list). Roster students are only added to cards when this matches the class list's course.
+    courseValue: () => !record ? null : courseValueFor(record.course),
     // Is this saved assignment linked to its Teams assignment (class + title + ids)? Posting to Teams needs the saved link.
     teamsState: () => { const ok = t => !!(t && t.className && t.title && t.source && t.source.class_id && t.source.assignment_id);
       return !record ? 'none' : ok(record.teams) ? 'ok' : ok(teams) ? 'unsaved' : 'none'; },
@@ -1395,6 +1398,9 @@
     if(d.error) { sess.err = d.error; renderSess(); return; }     // autosave stays off: it must not overwrite a session it couldn't read
     sess.path = d.path; sess.status = d.status; sess.check = d.folderCheck || null; renderFolderWarn();
     if(d.session) { restoreStudents(d.session.students || []); Object.assign(sess, {version:d.session.version, at:d.session.updated}); } else clearCards();
+    try { await window.rosterReady; } catch(e) {}        // wait for the class list so every roster student gets a card, not just whoever was saved
+    if(!ownsSession(generation, owner)) return;          // another assignment was opened while the class list loaded
+    if(window.addMissingRosterStudents) window.addMissingRosterStudents();   // only adds when the class list is for this assignment's course
     sess.sig = JSON.stringify(collect()); sess.loaded = true; ws.refresh(); renderSess();
   }
   function trustNote() {                               // reviewed on this page, but not counted by the server (yet)

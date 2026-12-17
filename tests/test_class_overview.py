@@ -72,7 +72,9 @@ with sync_playwright() as p:
     pg.get_by_role('button',name='Record no submission…',exact=True).click()
     dlg=pg.locator('.no-work-dialog')
     check('C2a bulk dialog opens without errors', not errs, errs)
-    check('C3 bulk no-submission requires explicit students and sources', dlg.locator('input:checked').count()==0 and dlg.locator('select').input_value()=='')
+    check('C3 bulk no-submission requires explicit students and sources', dlg.locator('input:checked').count()==0)
+    check('C3a the dialog starts with level Emerging and comment "Not submitted", and says so', dlg.locator('select').input_value()=='Emerging' and dlg.locator('textarea').input_value()=='Not submitted' and 'starts as Emerging' in dlg.inner_text(), (dlg.locator('select').input_value(), dlg.locator('textarea').input_value()))
+    dlg.locator('select').select_option('')   # the teacher can still choose No level: C6-C7 follow that path
     dlg.get_by_role('button',name='Apply and mark reviewed').click()
     check('C4 missing selection has visible guidance', 'Select at least one student' in dlg.inner_text())
     dlg.get_by_label('No Submission Test',exact=True).check()
@@ -87,6 +89,13 @@ with sync_playwright() as p:
     no_row=pg.locator('.overview-table tbody tr',has_text='No Submission Test')
     check('C7 reviewed no-submission without a level is ready for Teams', 'Reviewed · preview Teams; MySchool needs a level' in no_row.inner_text() and 'Needs a level' in no_row.inner_text())
     check('C8 no-submission students appear in the destination posting table', 'No Submission Test' in pg.locator('.posting-table').inner_text())
+    pg.evaluate("const c=addStudent('Default Level Test','');c.dataset.rid='S-DEF'")
+    pg.get_by_role('button',name='Record no submission…',exact=True).click()
+    dlg=pg.locator('.no-work-dialog').last
+    dlg.get_by_label('Default Level Test',exact=True).check(); dlg.get_by_label('I checked ClassNotebook',exact=True).check()
+    dlg.get_by_role('button',name='Apply and mark reviewed').click()
+    r2=pg.evaluate("() => {const c=[...document.querySelectorAll('.student')].find(c=>c.dataset.rid==='S-DEF');return {level:c.querySelector('.level').value,feedback:c.querySelector('.out').textContent.trim(),work:c.querySelector('.work').value}}")
+    check('C9 applying the defaults gives Emerging and "Not submitted", Work stays empty', r2['level']=='Emerging' and 'Not submitted' in r2['feedback'] and r2['work']=='', r2)
     pg.evaluate("document.querySelectorAll('.student').forEach(c => c.remove())"); time.sleep(1.4)
     check("D1 with no students it says so", "No students yet" in pg.locator(".overview-counts").inner_text())
     pg.evaluate("addStudent('Echo Test','Synthetic work');document.querySelector('#rubric').value='Assignment: describe a rhythm.'")
@@ -94,6 +103,28 @@ with sync_playwright() as p:
     expect = __import__('playwright.sync_api',fromlist=['expect']).expect
     expect(pg.locator('#status')).to_contain_text('Drafting finished',timeout=15000)
     check("D2 drafting completion explicitly leaves review and posting separate", 'mark it reviewed' in pg.locator('#status').inner_text() and 'Posting is a separate step' in pg.locator('#status').inner_text())
+    # Every Course Hub class-list student gets a card (so the overview lists the whole class), matched by ID as well as name,
+    # and never when the class list is for another course than the open assignment's saved course.
+    check("E0 with no assignment open, courseValue is null", pg.evaluate("feedbackAssignment.courseValue()") is None)
+    pg.evaluate("""() => { document.querySelectorAll('.student').forEach(c => c.remove());
+      ROSTER = [{id:'R1',first:'Ann',last:'Lee'},{id:'R2',first:'Ben',last:'Ng'},{id:'R3',first:'Cy',last:'Ode'}]; ROSTER_COURSE = '3';
+      const a = addStudent('Anne Lee', 'work'); a.dataset.rid = 'R1';     // spelled differently from Course Hub, matched by ID
+      addStudent('ben ng', 'work'); }""")
+    names = lambda: pg.evaluate("[...document.querySelectorAll('.student .name')].map(i => i.value)")
+    added = pg.evaluate("addMissingRosterStudents()")
+    check("E1 only students with no card are added: ID match and name match both count", added == 1 and sorted(names()) == ["Anne Lee", "Cy Ode", "ben ng"], (added, names()))
+    check("  the added card is matched to the class list", pg.evaluate("[...document.querySelectorAll('.student')].find(c => c.querySelector('.name').value === 'Cy Ode').dataset.rid") == "R3")
+    time.sleep(1.4)
+    check("  the overview lists the added student", "Cy Ode" in pg.locator(".overview-table").inner_text())
+    pg.evaluate("ROSTER.push({id:'R4',first:'Dee',last:'Fox'}); window._cv = feedbackAssignment.courseValue; feedbackAssignment.courseValue = () => '5'")
+    check("E2 a class list for another course than the open assignment adds nobody", pg.evaluate("addMissingRosterStudents()") == 0 and "Dee Fox" not in names())
+    pg.evaluate("document.querySelector('#addall').onclick()")   # the button sits on the Setup step, hidden here
+    check("  the Add whole class button says why it added nobody", "Not added" in pg.locator("#status").inner_text() and "Dee Fox" not in names(), pg.locator("#status").inner_text())
+    pg.evaluate("feedbackAssignment.courseValue = () => ''")
+    check("E3 an open assignment with no saved course adds nobody", pg.evaluate("addMissingRosterStudents()") == 0)
+    pg.evaluate("feedbackAssignment.courseValue = () => '3'")
+    check("E4 the same course adds the missing student", pg.evaluate("addMissingRosterStudents()") == 1 and "Dee Fox" in names())
+    pg.evaluate("feedbackAssignment.courseValue = window._cv")
     check("D2 no page errors", not errs, errs)
     b.close()
 print(f"\n{sum(ok_all)}/{len(ok_all)} checks passed"); sys.exit(0 if all(ok_all) else 1)

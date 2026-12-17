@@ -467,7 +467,7 @@
   };
   // One step for students who handed in nothing: a recorded 'no submission' note (sources checked, date), the level and comment you choose, then marked reviewed. Work stays empty: it is evidence, not feedback.
   // Nothing is posted here; posting still asks for its own confirmation. Only matched students with empty Work are offered.
-  const NO_WORK_TEXT = 'No submission was found for this task. Please message me on Teams so we can find a time to catch up.';
+  const NO_WORK_TEXT = 'Not submitted';
   const reviewableIdentity = c => !!c.dataset.rid && !cards().some(o => o !== c && o.dataset.rid === c.dataset.rid);
   // For drafts made without a default level: the same answer-based suggestion a new draft gets (SIGNAL_LEVEL in app.py), on
   // cards with no level only. Feedback is untouched and nothing is marked reviewed. "some" and "unknown" pages get none.
@@ -524,7 +524,7 @@
     const dlg = make('dialog', 'teams-dialog no-work-dialog'); const h = make('h3', '', 'No work found');
     const list = make('div'); const picks = empties.map(c => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' ' + c.querySelector('.name').value + (!c.querySelector('.work').value.trim() ? '' : blankTemplate(c.querySelector('.work').value) ? ' (page has no answers; any draft is replaced)' : ' (page looks like instructions only: check it first; any draft is replaced)')); list.append(l); return {c, cb}; });
     if(!empties.length) list.textContent = 'Every matched student already has work or feedback.';
-    const lvl = make('select'); const src = cards()[0]; [...(src ? src.querySelectorAll('.level option') : [])].forEach(o => { const x = make('option', '', o.textContent); x.value = o.value || o.textContent; if(!o.value && o.textContent.startsWith('No level')) x.value = ''; lvl.append(x); });   // any level, none chosen for you
+    const lvl = make('select'); const src = cards()[0]; [...(src ? src.querySelectorAll('.level option') : [])].forEach(o => { const x = make('option', '', o.textContent); x.value = o.value || o.textContent; if(!o.value && o.textContent.startsWith('No level')) x.value = ''; lvl.append(x); }); lvl.value = 'Emerging';   // defaults to Emerging for a non-submitter; change it in this dialog before applying
     const checked = make('div'); const sourceBoxes = ['ClassNotebook', 'Teams attachments and links', 'Code.org'].map(n => { const l = make('label'); l.style.display = 'block'; const cb = make('input'); cb.type = 'checkbox'; cb.checked = false; l.append(cb, ' I checked ' + n); checked.append(l); return {n, cb}; });
     const txt = make('textarea'); txt.value = NO_WORK_TEXT; txt.rows = 4; txt.style.width = '100%';
     const notice = make('p'); notice.setAttribute('role', 'status');
@@ -546,7 +546,7 @@
       const at = new Date().toISOString(); chosen.filter(reviewable).forEach(c => approvals.set(c, {bound: JSON.stringify(payload(c)), reviewed_at: at})); refresh();
       dlg.close(); dlg.remove();
     };
-    dlg.append(h, make('p', '', 'Records that no submission was found (what you checked and when), sets the level and comment you choose for the students ticked, and marks them reviewed. Read the shared comment before applying it. Posting is a separate step with its own preview and confirmation.'), list, checked, make('label', '', 'Level (optional; none is chosen for you)'), lvl, make('label', '', 'Comment (Teams and MySchool)'), txt, notice, apply, close);
+    dlg.append(h, make('p', '', 'Records that no submission was found (what you checked and when), sets the level and comment you choose for the students ticked, and marks them reviewed. Read the shared comment before applying it. Posting is a separate step with its own preview and confirmation.'), list, checked, make('label', '', 'Level (starts as Emerging; change it or choose No level before applying)'), lvl, make('label', '', 'Comment (Teams and MySchool)'), txt, notice, apply, close);
     document.body.append(dlg); dlg.showModal();
   };
   // Team assessment: one piece of group work (for example a team video) that the teacher assessed, one level and one comment for

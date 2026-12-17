@@ -2848,7 +2848,7 @@ $("#length").value = ["sentence","paragraph","detailed"].includes(store.get("len
 $("#length").onchange = e => store.set("length", e.target.value);
 $("#model").onchange = e => store.set("model_choice", e.target.value);
 
-let STD = {}, COURSES = [], QUARTERS = [], SCHOOL_YEAR = "", ROSTER = [];
+let STD = {}, COURSES = [], QUARTERS = [], SCHOOL_YEAR = "", ROSTER = [], ROSTER_COURSE = "";   // ROSTER_COURSE: the #course value ROSTER was loaded for
 function rosterOptions(){
   return '<option value="">' + (ROSTER.length ? "Choose from class list…" : "Choose a course for a class list…") + '</option>' +
     ROSTER.map((s,i)=>`<option value="${i}">${s.last}, ${s.first}${s.block ? " (" + s.block + ")" : ""}</option>`).join("");
@@ -2969,7 +2969,7 @@ async function loadRoster(){
   const selection = $("#course").value, quarter = $("#quarter").value;
   const c = COURSES[selection];
   const current = () => generation === rosterGeneration && selection === $("#course").value && quarter === $("#quarter").value;
-  ROSTER = []; $("#addall").disabled = true;
+  ROSTER = []; ROSTER_COURSE = ""; $("#addall").disabled = true;
   document.querySelectorAll(".student").forEach(card => {
     delete card.dataset.rid; wirePicker(card);
     setNote(card, c ? "Waiting for the current class list; student match needs checking." : "Choose a course to match this student.", true);
@@ -2981,13 +2981,13 @@ async function loadRoster(){
       const d = await (await fetch("/api/roster?name=" + encodeURIComponent(c.name) + "&quarter=" + qn)).json();
       if(!current()) return;
       if(d.error) $("#rosternote").textContent = d.error;
-      else { ROSTER = Array.isArray(d.students) ? d.students : []; $("#rosternote").textContent = ROSTER.length + (ROSTER.length === 1 ? " student" : " students") + " in " + c.name + " (class list held in memory only)."; }
+      else { ROSTER = Array.isArray(d.students) ? d.students : []; ROSTER_COURSE = selection; $("#rosternote").textContent = ROSTER.length + (ROSTER.length === 1 ? " student" : " students") + " in " + c.name + " (class list held in memory only)."; }
     } catch(e){ if(!current()) return; $("#rosternote").textContent = "Couldn't load the class list. Student matches are cleared; choose the course again to retry."; }
   } else $("#rosternote").textContent = c ? "Class list unavailable (course list isn't live from Course Hub)." : "";
   if(!current()) return;
   document.querySelectorAll(".student").forEach(wirePicker);
   $("#addall").disabled = !ROSTER.length;
-  if(ROSTER.length) matchAll(document.querySelectorAll(".student .name").length > 1);
+  if(ROSTER.length){ matchAll(document.querySelectorAll(".student .name").length > 1); addMissingRosterStudents(); }   // match first, so a card already matched (by ID) is not added again
 }
 function quarterForToday(){
   if(!QUARTERS.length) return "";
@@ -3105,15 +3105,33 @@ function addStudent(name="", work=""){
 }
 addStudent();
 $("#add").onclick = () => addStudent();
-$("#addall").onclick = () => {
-  const have = new Set([...document.querySelectorAll(".student .name")].map(i=>i.value.trim().toLowerCase()));
-  const first = document.querySelector(".student");
+// Is the class list for the open assignment's course? With no assignment open there is no saved session to protect.
+function rosterFitsOpenAssignment(){
+  const fa = window.feedbackAssignment, want = fa && fa.courseValue ? fa.courseValue() : null;
+  return want === null || (want !== "" && want === ROSTER_COURSE);
+}
+function addMissingRosterStudents(){
+  // Give every roster student a card, even one with no submission yet, so Class overview (which only ever
+  // lists existing cards) shows the whole class rather than just whoever has already been collected/drafted.
+  // Never for another course's class list: the open assignment autosaves its cards, so they would end up in its session.
+  if(!ROSTER.length || !rosterFitsOpenAssignment()) return 0;
+  const cards = [...document.querySelectorAll(".student")];
+  const have = new Set(cards.map(c=>c.querySelector(".name").value.trim().toLowerCase()));
+  const ids = new Set(cards.map(c=>c.dataset.rid).filter(Boolean));   // a card matched by ID counts, even if its name is spelled differently
+  const first = cards[0];
   if(first && !first.querySelector(".name").value.trim() && !first.querySelector(".work").value.trim()) first.remove();
+  let added = 0;
   ROSTER.forEach((s,i) => {
     const full = s.first + " " + s.last;
-    if(have.has(full.toLowerCase())) return;
+    if(ids.has(s.id) || have.has(full.toLowerCase())) return;
     const card = addStudent(full, ""); card.querySelector(".pick").value = String(i); card.querySelector(".pick").onchange();
+    added++;
   });
+  return added;
+}
+$("#addall").onclick = () => {
+  if(!rosterFitsOpenAssignment()){ $("#status").textContent = "Not added: the class list shown is for a different course than the open assignment's saved course. Choose the assignment's course (or save the assignment with this course) first."; return; }
+  const n = addMissingRosterStudents(); $("#status").textContent = n ? n + " student" + (n===1?"":"s") + " added from the class list." : "Every student on the class list already has a card.";
 };
 $("#files").onclick = () => $("#filepick").click();
 function b64(file){ return new Promise(res => { const r = new FileReader();
@@ -3201,6 +3219,7 @@ $("#assess").onchange = async e => {
     (drafts ? " " + drafts + " saved draft" + (drafts===1?"":"s") + " loaded: read and edit each, then review before posting." : "") +
     (fresh.length ? " Choose a course to match them to the class list, then check the work and click Generate." : "");
   if(fresh.length && ROSTER.length && dup) $("#status").textContent += again;
+  addMissingRosterStudents();   // after matching: every other roster student (nothing saved for them yet) gets a card too, so Class overview shows the whole class
   applyTeams();
   if(fresh.length && window.feedbackAssignment && window.feedbackAssignment.autoSetup) window.feedbackAssignment.autoSetup(path);   // link the Teams assignment and save, in the background
 };
