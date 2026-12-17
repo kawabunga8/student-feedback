@@ -28,6 +28,16 @@ Mandatory review remains in place. Posting to Teams and MySchool is one student 
 
 Use the maintained workflows linked from [README.md](README.md#reusable-agent-skills): `phase-a-collect-and-draft`, `phase-b-upload`, `rcs-teams-and-myschool-access`, and `push-laptop-repo-to-github`. All four now live under `skills/<name>/SKILL.md` and can be read by Codex or Claude. Phase B uses current server-validated review records and the app's posting workers, replacing the old `HOLD`/feedback-file convention. The three formerly absent skills are new repository versions based on the current implementation, not recovered account-only originals. Historical notes below about missing skill copies, draft-only Phase B and account-specific tooling are superseded by this section.
 
+## Known gotcha: the "Choose from class list" dropdown (`select.pick`) — 2026-12-16
+
+The Draft & review page's roster-matching dropdown on each student card (`select.pick`, built by `rosterOptions()`/`wirePicker()` in `app.py`, currently around lines 2852-2965) is wired with `pick.onchange = () => {...}` as a **plain property assignment**, not `addEventListener`. That handler does three linked updates together: `card.querySelector(".name").value`, `card.dataset.rid` (the real identity marker the rest of the app relies on), and the match-note text.
+
+If you ever need to change a card's roster match programmatically (e.g. via injected JS/automation rather than a real user click), setting `pick.value` via the native setter and then dispatching a synthetic `change` event does **not** reliably invoke this `onchange` property-handler. The visible dropdown text updates, but `.name` and `card.dataset.rid` silently do not — which desyncs the card's displayed name from its actual roster identity. In one live case (2026-12-15) this produced a duplicate-looking student card in the Class overview (one roster id resolving to two cards) and a missing student, because the `.rid` never changed even though the dropdown looked correct.
+
+**Correct fix**: set `pick.value = "<roster index>"` then call `pick.onchange()` as a direct function invocation — exactly what `matchCard()` itself does internally (see `matchCard`, line ~2922). This runs the same three-part update the app's own code relies on. After any manual roster-id correction, call the exposed `matchAll(true)` to refresh the global "N loaded / M matched" status and re-check for duplicates.
+
+If a duplicate card or a missing roster match appears unexpectedly, treat it as a sign this handler wasn't triggered correctly — re-run the `pick.onchange()` fix above rather than working around it by clearing/recollecting a student's card from scratch.
+
 ## Historical handoff notes (2026-10-30)
 
 Use the current prototype summary above for the active punch list. The following notes describe the earlier build.

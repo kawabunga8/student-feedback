@@ -370,7 +370,7 @@
           redraft.disabled = reset.disabled = true; note.textContent = 'Writing…';
           try {
             const r = await fetch('/api/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
-              model:document.getElementById('model').value, rubric, doc:document.getElementById('doc').value, standards:stds,
+              model:document.getElementById('model').value, rubric, worksheet:document.getElementById('worksheet')?.value || '', doc:document.getElementById('doc').value, standards:stds,
               grade:c.querySelector('.sgrade').value || document.getElementById('grade').value,
               term:document.getElementById('quarter').value ? SCHOOL_YEAR + ' ' + document.getElementById('quarter').value : '',
               length:document.getElementById('length').value, title:document.getElementById('atitle').value, label:who(),
