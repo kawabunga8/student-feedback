@@ -3110,11 +3110,21 @@ function rosterFitsOpenAssignment(){
   const fa = window.feedbackAssignment, want = fa && fa.courseValue ? fa.courseValue() : null;
   return want === null || (want !== "" && want === ROSTER_COURSE);
 }
+// The class (block) the open assignment is for, from its Teams class name ("RCS - B - Biblical Perspectives 10 [2026-27]"),
+// but only when it names one of the class list's blocks: Course Hub gives every block of a course in one class list.
+// '' when it can't be told (no Teams class, or a name like "GT1" that isn't a Course Hub block): then nobody is left out.
+function openAssignmentBlock(){
+  const fa = window.feedbackAssignment, cls = fa && fa.teamsInfo ? fa.teamsInfo().className : "";
+  const b = ((/^\s*RCS\s+-\s+([A-Za-z0-9]+)\s+-/.exec(cls || "") || [])[1] || "").toLowerCase();
+  return b && ROSTER.some(s => (s.block || "").toLowerCase() === b) ? b : "";
+}
 function addMissingRosterStudents(){
-  // Give every roster student a card, even one with no submission yet, so Class overview (which only ever
+  // Give every roster student in this class a card, even one with no submission yet, so Class overview (which only ever
   // lists existing cards) shows the whole class rather than just whoever has already been collected/drafted.
   // Never for another course's class list: the open assignment autosaves its cards, so they would end up in its session.
+  // Nor for students in another block of the same course: each Teams class (block) has its own assignment and session.
   if(!ROSTER.length || !rosterFitsOpenAssignment()) return 0;
+  const block = openAssignmentBlock();
   const cards = [...document.querySelectorAll(".student")];
   const have = new Set(cards.map(c=>c.querySelector(".name").value.trim().toLowerCase()));
   const ids = new Set(cards.map(c=>c.dataset.rid).filter(Boolean));   // a card matched by ID counts, even if its name is spelled differently
@@ -3124,6 +3134,7 @@ function addMissingRosterStudents(){
   ROSTER.forEach((s,i) => {
     const full = s.first + " " + s.last;
     if(ids.has(s.id) || have.has(full.toLowerCase())) return;
+    if(block && (s.block || "").toLowerCase() !== block) return;
     const card = addStudent(full, ""); card.querySelector(".pick").value = String(i); card.querySelector(".pick").onchange();
     added++;
   });
