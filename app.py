@@ -25,6 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import feedback as fb
+import level_suggest
 import class_patterns as cpat
 import team_draft
 from stage_submissions import base_course_name
@@ -733,6 +734,7 @@ SIGNAL_NONE_WORDS = 8          # fewer added words than this: nothing was answer
 SIGNAL_MOST = 0.5              # more than this share of the prompts answered counts as "most"
 SIGNAL_ALL = 0.9               # at least this share of the prompts answered counts as "all"; every one is "complete"
 SIGNAL_SUBSTANTIAL_WORDS = 20  # average words per answer that counts as substantial
+EMPTY_LABEL = re.compile(r"^\s*[A-Za-z][\w '&/()\-]{0,30}:\s*$")   # "Client:", "Photos:", "Must have:" with nothing after it
 SIGNAL_COMMENT = ("Your {task} is incomplete: the page still has only the instructions and no answers yet. "
                   "Please message me on Teams so we can find a time to catch up.")
 _NUM_LEAD = re.compile(r"^\s*(?:[-*\u2022]+|\d{1,2}[.)])\s*")
@@ -835,6 +837,10 @@ def submission_signal(work, instructions, worksheet=""):
     kinds, words_inst, words_add, segs, cur = [], 0, 0, [], 0
     for ln in wlines:
         n = _sig_norm(ln)
+        if EMPTY_LABEL.match(ln) and not any(n == ni for ni, _ in ins_norm):
+            # A bare label the student added ("Client:", "Photos:") with nothing after it is skipped: its word doesn't
+            # count towards an answer, and it doesn't split one answer into two. (Labels from the instructions are left alone.)
+            continue
         hit = None
         for ni, _ in ins_norm:
             if n == ni or difflib.SequenceMatcher(None, n, ni).ratio() >= 0.85:
@@ -874,18 +880,34 @@ def submission_signal(work, instructions, worksheet=""):
     return out
 
 
+# The level a draft offers from counting answered prompts, and the highest the level warning allows. (A cap at Developing was
+# tried on 2026-12-18 and agreed less with the teacher's approved levels: 6 of 25 the same against 15 of 25, see level_agreement.)
 SIGNAL_LEVEL = {"none": "Emerging", "most": "Developing", "all": "Proficient", "complete": "Proficient+",
                 "substantial": "Extending"}
+def rubric_level(p):
+    """The rubric judgement for a draft request that asks for it ({"level", "criteria"}), or None when it wasn't asked for.
+    It needs the Teams rubric (use_rubric), since that is where the per-criterion level descriptions come from."""
+    if not (p.get("ai_level") and p.get("use_rubric")):
+        return None
+    work = work_for_model(p.get("work", ""), p.get("worksheet", ""))
+    return level_suggest.suggest(p["model"], p.get("rubric", ""), rubric_for(p), p.get("grade", ""), work, p.get("worksheet", ""))
 
 
 def draft_result(p):
-    """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}. A page that is
-    only the instructions gets the 'incomplete' comment without asking the model; the level is a default the teacher can change."""
+    """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}, and "level_from"
+    ("count" or "rubric") with the rubric judgement's per-criterion evidence when it was asked for. A page that is only the
+    instructions gets the 'incomplete' comment without asking the model; the level is always a default the teacher can change."""
     sig = submission_signal(p.get("work", ""), p.get("rubric", ""), p.get("worksheet", ""))
     task = (p.get("title") or p.get("assignment") or "").strip() or "assignment"
     if sig["state"] == "none" and str(p.get("work", "")).strip():
-        return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"]}
-    return {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], "")}
+        return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"], "level_from": "count"}
+    out = {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], ""), "level_from": "count"}
+    judged = rubric_level(p)
+    if judged is not None:
+        out["level_criteria"] = judged["criteria"]
+        if judged["level"]:
+            out.update(level=judged["level"], level_from="rubric")
+    return out
 
 
 def level_check(p):
@@ -1070,7 +1092,7 @@ def rubric_for(p):
 
 
 JOB_ID = re.compile(r"job-\d{8}-\d{6}-[0-9a-f]{6}")
-JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric", "worksheet")
+JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric", "worksheet", "ai_level")
 QUEUE = None
 
 
@@ -2458,6 +2480,7 @@ def enqueue_draft_job(body):
     settings = {k: body.get("settings", {}).get(k, "") for k in JOB_SETTINGS if k != "standards"}
     settings["standards"] = [str(x) for x in (body.get("settings", {}).get("standards") or [])][:50]
     settings["use_rubric"] = bool(body.get("settings", {}).get("use_rubric"))
+    settings["ai_level"] = bool(body.get("settings", {}).get("ai_level")) and settings["use_rubric"]   # it judges against the Teams rubric
     if settings["use_rubric"]:
         r = saved_rubric(aid)
         if r is None:

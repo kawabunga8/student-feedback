@@ -376,7 +376,8 @@
               length:document.getElementById('length').value, title:document.getElementById('atitle').value, label:who(),
               work, notes:c.querySelector('.notes').value, level:c.querySelector('.level').value,
               assignment:(document.querySelector('#asg-pick')||{}).value||'',
-              use_rubric:!!(document.querySelector('#use-rubric')&&document.querySelector('#use-rubric').checked)})});
+              use_rubric:!!(document.querySelector('#use-rubric')&&document.querySelector('#use-rubric').checked),
+              ai_level:!!(document.querySelector('#ai-level')&&document.querySelector('#ai-level').checked)})});
             const d = await r.json();
             if(d.error) throw new Error(d.error);
             approvals.delete(c);                                   // a new draft has not been read: the review mark goes

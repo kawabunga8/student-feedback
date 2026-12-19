@@ -91,8 +91,55 @@ check("only-instructions page: incomplete comment, Emerging, no model call", r["
 app.fb.generate = lambda *a, **k: "A draft."
 full = INS.replace("each method.", "each method.\n" + A1).replace("is enough.", "is enough.\n" + A2)
 r = app.draft_result({"model": "m", "rubric": INS, "work": full, "title": "Task 2"})
-check("fully answered page: model draft, Extending", r["feedback"] == "A draft." and r["level"] == "Extending", r)
+check("fully answered page: model draft, Extending from counting", r["feedback"] == "A draft." and r["level"] == "Extending" and r["level_from"] == "count", r)
 r = app.draft_result({"model": "m", "rubric": INS, "work": INS.replace("each method.", "each method.\n" + A1), "title": "Task 2"})
 check("partly answered page: model draft, no default level", r["feedback"] == "A draft." and r["level"] == "", r)
+# empty labels the student added are not answers, and don't split an answer in two (invented wording)
+STAGES = ("1. Plan your app and list the tools you will use.\n2. Test it with your client and one peer.\n"
+          "3. Keep a change log with three columns: Feedback | What I changed | Why.")
+PLAN = "I will use buttons, labels and a dropdown, then setScreen to move between the three screens I sketched."
+labels_only = STAGES.replace("will use.", "will use.\n" + PLAN).replace("one peer.", "one peer.\nClient:\nPeer:")
+sig = app.submission_signal(labels_only, STAGES)
+check("bare labels don't count as answers", sig["answered"] == 1 and sig["state"] == "some", sig)
+filled = labels_only.replace("Client:\nPeer:", "Client: she liked the colours and wanted a back button.\nPeer: he found the menu confusing at first.")
+split = STAGES.replace("will use.", "will use.\nI will use buttons and labels\nPhotos:\nthen setScreen between three screens")
+check("a bare label doesn't split one answer into two", app.submission_signal(split, STAGES)["answered"] == 1, app.submission_signal(split, STAGES))
+check("a label with words after it still counts", app.submission_signal(filled, STAGES)["answered"] == 2, app.submission_signal(filled, STAGES))
+# the rubric judgement: asked for only with the Teams rubric, kept only with real evidence (stand-in model; no Teams contact)
+RUB = {"title": "R", "criteria": [{"name": "Plan", "levels": [{"level": lv, "descriptor": f"{lv} plan."} for lv in ("Extending", "Proficient", "Developing", "Emerging")]},
+                                  {"name": "Feedback", "levels": [{"level": lv, "descriptor": f"{lv} use of feedback."} for lv in ("Extending", "Proficient", "Developing", "Emerging")]}]}
+app.rubric_for = lambda p: RUB
+app.fb.generate = lambda *a, **k: "A draft."
+replies, calls = [], []
+app.fb.chat = lambda model, messages, temperature: (calls.append(1), replies.pop(0))[1]
+page = STAGES.replace("will use.", "will use.\n" + PLAN).replace("one peer.", "one peer.\nClient: she liked the colours and wanted a back button.")
+base = {"model": "m", "rubric": STAGES, "work": page, "title": "Task 3", "assignment": "asg-20260101-aaaaaaaa"}
+r = app.draft_result(dict(base))
+check("without ai_level the model is not asked for a level", not calls and r["level_from"] == "count" and "level_criteria" not in r, r)
+r = app.draft_result(dict(base, ai_level=True))
+check("ai_level without the Teams rubric is not used", not calls and r["level_from"] == "count", r)
+replies[:] = ['{"level": "Proficient", "quote": "setScreen to move between the three screens", "missing": "x"}',
+              '{"level": "Extending", "quote": "she liked the colours and wanted a back button", "missing": "x"}']
+r = app.draft_result(dict(base, ai_level=True, use_rubric=True))
+check("both criteria with real quotes: rubric level, halves round up", r["level"] == "Extending" and r["level_from"] == "rubric" and len(calls) == 2
+      and [k["level"] for k in r["level_criteria"]] == ["Proficient", "Extending"], r)
+replies[:] = ['{"level": "Extending", "quote": "I interviewed ten users and rebuilt the menu", "missing": "x"}',
+              '{"level": "Proficient", "quote": "she liked the colours and wanted a back button", "missing": "x"}']
+r = app.draft_result(dict(base, ai_level=True, use_rubric=True))
+check("an invented quote: that criterion has no evidence, so the count's level stays", r["level_from"] == "count" and r["level"] == "Developing"
+      and r["level_criteria"][0]["level"] == app.level_suggest.NONE and "not in the work" in r["level_criteria"][0]["why"], r)
+replies[:] = ['{"level": "Proficient", "quote": "Test it with your client and one peer", "missing": "x"}',
+              '{"level": "Proficient", "quote": "she liked the colours and wanted a back button", "missing": "x"}']
+r = app.draft_result(dict(base, ai_level=True, use_rubric=True))
+check("quoting the instructions is not evidence", r["level_criteria"][0]["level"] == app.level_suggest.NONE and "assignment's own words" in r["level_criteria"][0]["why"], r)
+check("a heading is not evidence", not app.level_suggest.quoted_from("Must have:", "Must have:\nscreens") and app.level_suggest.quoted_from("wanted a back button", page))
+n = len(calls)
+r = app.draft_result(dict(base, work=STAGES, ai_level=True, use_rubric=True))
+check("a page of only instructions never reaches the model", len(calls) == n and r["level"] == "Emerging", r)
+def slow(*a, **k): raise TimeoutError("timed out")
+app.fb.chat = slow
+r = app.draft_result(dict(base, ai_level=True, use_rubric=True))
+check("a model that times out on the level still gives the draft", r["feedback"] == "A draft." and r["level_from"] == "count"
+      and all("did not answer" in k["why"] for k in r["level_criteria"]), r)
 app.fb.generate = real
 print(f"\n{sum(ok)}/{len(ok)} passed"); sys.exit(0 if all(ok) else 1)
