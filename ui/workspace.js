@@ -376,7 +376,8 @@
               length:document.getElementById('length').value, title:document.getElementById('atitle').value, label:who(),
               work, notes:c.querySelector('.notes').value, level:c.querySelector('.level').value,
               assignment:(document.querySelector('#asg-pick')||{}).value||'',
-              use_rubric:!!(document.querySelector('#use-rubric')&&document.querySelector('#use-rubric').checked)})});
+              use_rubric:!!(document.querySelector('#use-rubric')&&document.querySelector('#use-rubric').checked),
+              ai_level:!!(document.querySelector('#ai-level')&&document.querySelector('#ai-level').checked)})});
             const d = await r.json();
             if(d.error) throw new Error(d.error);
             approvals.delete(c);                                   // a new draft has not been read: the review mark goes
@@ -428,15 +429,24 @@
     const QUESTION = /^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b/i;
     const IMPERATIVE = /^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b/i;
     const READER = /\b(you|your|our|this week|next week|last week)\b/i;
-    const prompt = line => {
-      const m = /^\s*\d{1,2}[.)]\s+(\S.*)$/.exec(line); if(!m) return false;
-      const body = m[1].trim(); if(body.split(/\s+/).length < 4) return false;
+    const TITLE = /^\s*[A-Za-z][\w &'\u2019\-]{0,60}\s+reflection\s*:?\s*$/i;        // "Christmas Vibes Reflection"
+    const promptBody = body => {
+      if(body.split(/\s+/).length < 4) return false;
       if(QUESTION.test(body)) return body.includes('?');
       return IMPERATIVE.test(body) && READER.test(body);
     };
+    const prompt = line => {
+      const m = /^\s*\d{1,2}[.)]\s*([A-Za-z].*)$/.exec(line); if(!m) return false;      // "1. What…" and "1.What…"
+      const body = m[1].trim(); if(promptBody(body)) return true;
+      const lab = /^([A-Za-z][\w &'\u2019/]{0,40}?)\s+[\u2013\u2014-]\s+(\S.*)$/.exec(body);   // "The moment — Describe…"
+      if(!lab || lab[1].split(/\s+/).length > 5) return false;
+      const rest = lab[2].trim(); if(promptBody(rest)) return true;
+      const asks = rest.split(/(?<=[.?!])\s+/).filter(x => QUESTION.test(x) && x.trimEnd().endsWith('?'));
+      return asks.length > 0 && READER.test(rest);
+    };
     const text = String(work || '').replace(/about\s+this\s+reflection\b[\s\S]*?type\s+yes\s+or\s+no\s*:?[^\n]*/i, '');
     return !text.split('\n').map(l => l.trim()).filter(Boolean)
-      .filter(l => !NO_CONTENT.test(l) && !/^\s*(yes|no)[.!]?\s*$/i.test(l) && !HEADING.test(l) && !prompt(l)).length;
+      .filter(l => !NO_CONTENT.test(l) && !/^\s*(yes|no)[.!]?\s*$/i.test(l) && !HEADING.test(l) && !TITLE.test(l) && !prompt(l)).length;
   }
   const hasRealWork = c => { const w = c.querySelector('.work').value; return !!w.trim() && !blankTemplate(w); };
   // A no-submission record belongs on a card whose Work is empty, the blank template, or only the instructions. Anything else

@@ -25,6 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import feedback as fb
+import level_suggest
 import class_patterns as cpat
 import team_draft
 from stage_submissions import base_course_name
@@ -674,10 +675,31 @@ CONSENT_BLOCK = re.compile(r"about\s+this\s+reflection\b.*?type\s+yes\s+or\s+no\
 HEADING_LINE = re.compile(
     r"^\s*(before\s+you\s+practi[sz]e|after\s+you\s+practi[sz]e|during\s+the\s+week|at\s+the\s+end\s+of\s+the\s+week"
     r"|look(ing)?\s+back(\s+at\s+last\s+week)?)\s*:?\s*$", re.I)
-NUMBERED_PROMPT = re.compile(r"^\s*\d{1,2}[.)]\s+(\S.*)$")
+NUMBERED_PROMPT = re.compile(r"^\s*\d{1,2}[.)]\s*([A-Za-z].*)$")      # "1. What…" and "1.What…" ("1.5 hours" is not a prompt)
+# "1. The moment — Describe one specific moment…": a short label, a dash, then the prompt itself.
+LABELLED_PROMPT = re.compile(r"^([A-Za-z][\w &'\u2019/]{0,40}?)\s+[\u2013\u2014-]\s+(\S.*)$")
+# A page title such as "Christmas Vibes Reflection" (the EarMaster title with "Week of" is matched by NO_CONTENT_LINE).
+TITLE_LINE = re.compile(r"^\s*[A-Za-z][\w &'\u2019\-]{0,60}\s+reflection\s*:?\s*$", re.I)
 QUESTION_START = re.compile(r"^(what|which|why|how|did|do|does|where|when|who|is|are|can|could|will|would|have|has)\b", re.I)
 IMPERATIVE_START = re.compile(r"^(set|compare|write|list|describe|choose|pick|explain|name|think|look|open|record|add|tell|share|reflect|rate)\b", re.I)
 ADDRESSES_READER = re.compile(r"\b(you|your|our|this week|next week|last week)\b", re.I)
+
+
+def _prompt_body(body):
+    if len(body.split()) < 4:
+        return False
+    if QUESTION_START.match(body):
+        return "?" in body
+    return bool(IMPERATIVE_START.match(body)) and bool(ADDRESSES_READER.search(body))
+
+
+def _labelled_prompt_body(rest):
+    """After "Label — ": an instruction or question to the reader, or a lead-in sentence followed by a question to them
+    ("You performed live… What was different…? Did it change how you played?")."""
+    if _prompt_body(rest):
+        return True
+    asks = [s for s in re.split(r"(?<=[.?!])\s+", rest) if QUESTION_START.match(s) and s.rstrip().endswith("?")]
+    return bool(asks) and bool(ADDRESSES_READER.search(rest))
 
 
 def looks_like_prompt(line):
@@ -686,11 +708,10 @@ def looks_like_prompt(line):
     if not m:
         return False
     body = m.group(1).strip()
-    if len(body.split()) < 4:
-        return False
-    if QUESTION_START.match(body):
-        return "?" in body
-    return bool(IMPERATIVE_START.match(body)) and bool(ADDRESSES_READER.search(body))
+    if _prompt_body(body):
+        return True
+    lab = LABELLED_PROMPT.match(body)
+    return bool(lab) and len(lab.group(1).split()) <= 5 and _labelled_prompt_body(lab.group(2).strip())
 
 
 def substantive_work(work):
@@ -703,7 +724,7 @@ def substantive_work(work):
     text = CONSENT_BLOCK.sub("", text)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     lines = [ln for ln in lines if not NO_CONTENT_LINE.match(ln) and not CONSENT_ANSWER_LINE.match(ln)
-             and not HEADING_LINE.match(ln) and not looks_like_prompt(ln)]
+             and not HEADING_LINE.match(ln) and not TITLE_LINE.match(ln) and not looks_like_prompt(ln)]
     return bool(lines)
 
 
@@ -713,6 +734,7 @@ SIGNAL_NONE_WORDS = 8          # fewer added words than this: nothing was answer
 SIGNAL_MOST = 0.5              # more than this share of the prompts answered counts as "most"
 SIGNAL_ALL = 0.9               # at least this share of the prompts answered counts as "all"; every one is "complete"
 SIGNAL_SUBSTANTIAL_WORDS = 20  # average words per answer that counts as substantial
+EMPTY_LABEL = re.compile(r"^\s*[A-Za-z][\w '&/()\-]{0,30}:\s*$")   # "Client:", "Photos:", "Must have:" with nothing after it
 SIGNAL_COMMENT = ("Your {task} is incomplete: the page still has only the instructions and no answers yet. "
                   "Please message me on Teams so we can find a time to catch up.")
 _NUM_LEAD = re.compile(r"^\s*(?:[-*\u2022]+|\d{1,2}[.)])\s*")
@@ -815,6 +837,10 @@ def submission_signal(work, instructions, worksheet=""):
     kinds, words_inst, words_add, segs, cur = [], 0, 0, [], 0
     for ln in wlines:
         n = _sig_norm(ln)
+        if EMPTY_LABEL.match(ln) and not any(n == ni for ni, _ in ins_norm):
+            # A bare label the student added ("Client:", "Photos:") with nothing after it is skipped: its word doesn't
+            # count towards an answer, and it doesn't split one answer into two. (Labels from the instructions are left alone.)
+            continue
         hit = None
         for ni, _ in ins_norm:
             if n == ni or difflib.SequenceMatcher(None, n, ni).ratio() >= 0.85:
@@ -854,18 +880,34 @@ def submission_signal(work, instructions, worksheet=""):
     return out
 
 
+# The level a draft offers from counting answered prompts, and the highest the level warning allows. (A cap at Developing was
+# tried on 2026-12-18 and agreed less with the teacher's approved levels: 6 of 25 the same against 15 of 25, see level_agreement.)
 SIGNAL_LEVEL = {"none": "Emerging", "most": "Developing", "all": "Proficient", "complete": "Proficient+",
                 "substantial": "Extending"}
+def rubric_level(p):
+    """The rubric judgement for a draft request that asks for it ({"level", "criteria"}), or None when it wasn't asked for.
+    It needs the Teams rubric (use_rubric), since that is where the per-criterion level descriptions come from."""
+    if not (p.get("ai_level") and p.get("use_rubric")):
+        return None
+    work = work_for_model(p.get("work", ""), p.get("worksheet", ""))
+    return level_suggest.suggest(p["model"], p.get("rubric", ""), rubric_for(p), p.get("grade", ""), work, p.get("worksheet", ""))
 
 
 def draft_result(p):
-    """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}. A page that is
-    only the instructions gets the 'incomplete' comment without asking the model; the level is a default the teacher can change."""
+    """draft_for plus what the page's own text says about the submission: {"feedback", "signal", "level"}, and "level_from"
+    ("count" or "rubric") with the rubric judgement's per-criterion evidence when it was asked for. A page that is only the
+    instructions gets the 'incomplete' comment without asking the model; the level is always a default the teacher can change."""
     sig = submission_signal(p.get("work", ""), p.get("rubric", ""), p.get("worksheet", ""))
     task = (p.get("title") or p.get("assignment") or "").strip() or "assignment"
     if sig["state"] == "none" and str(p.get("work", "")).strip():
-        return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"]}
-    return {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], "")}
+        return {"feedback": SIGNAL_COMMENT.format(task=task), "signal": sig, "level": SIGNAL_LEVEL["none"], "level_from": "count"}
+    out = {"feedback": draft_for(p), "signal": sig, "level": SIGNAL_LEVEL.get(sig["state"], ""), "level_from": "count"}
+    judged = rubric_level(p)
+    if judged is not None:
+        out["level_criteria"] = judged["criteria"]
+        if judged["level"]:
+            out.update(level=judged["level"], level_from="rubric")
+    return out
 
 
 def level_check(p):
@@ -1050,7 +1092,7 @@ def rubric_for(p):
 
 
 JOB_ID = re.compile(r"job-\d{8}-\d{6}-[0-9a-f]{6}")
-JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric", "worksheet")
+JOB_SETTINGS = ("model", "rubric", "doc", "standards", "grade", "term", "length", "title", "use_rubric", "worksheet", "ai_level")
 QUEUE = None
 
 
@@ -2438,6 +2480,7 @@ def enqueue_draft_job(body):
     settings = {k: body.get("settings", {}).get(k, "") for k in JOB_SETTINGS if k != "standards"}
     settings["standards"] = [str(x) for x in (body.get("settings", {}).get("standards") or [])][:50]
     settings["use_rubric"] = bool(body.get("settings", {}).get("use_rubric"))
+    settings["ai_level"] = bool(body.get("settings", {}).get("ai_level")) and settings["use_rubric"]   # it judges against the Teams rubric
     if settings["use_rubric"]:
         r = saved_rubric(aid)
         if r is None:
@@ -3110,11 +3153,21 @@ function rosterFitsOpenAssignment(){
   const fa = window.feedbackAssignment, want = fa && fa.courseValue ? fa.courseValue() : null;
   return want === null || (want !== "" && want === ROSTER_COURSE);
 }
+// The class (block) the open assignment is for, from its Teams class name ("RCS - B - Biblical Perspectives 10 [2026-27]"),
+// but only when it names one of the class list's blocks: Course Hub gives every block of a course in one class list.
+// '' when it can't be told (no Teams class, or a name like "GT1" that isn't a Course Hub block): then nobody is left out.
+function openAssignmentBlock(){
+  const fa = window.feedbackAssignment, cls = fa && fa.teamsInfo ? fa.teamsInfo().className : "";
+  const b = ((/^\s*RCS\s+-\s+([A-Za-z0-9]+)\s+-/.exec(cls || "") || [])[1] || "").toLowerCase();
+  return b && ROSTER.some(s => (s.block || "").toLowerCase() === b) ? b : "";
+}
 function addMissingRosterStudents(){
-  // Give every roster student a card, even one with no submission yet, so Class overview (which only ever
+  // Give every roster student in this class a card, even one with no submission yet, so Class overview (which only ever
   // lists existing cards) shows the whole class rather than just whoever has already been collected/drafted.
   // Never for another course's class list: the open assignment autosaves its cards, so they would end up in its session.
+  // Nor for students in another block of the same course: each Teams class (block) has its own assignment and session.
   if(!ROSTER.length || !rosterFitsOpenAssignment()) return 0;
+  const block = openAssignmentBlock();
   const cards = [...document.querySelectorAll(".student")];
   const have = new Set(cards.map(c=>c.querySelector(".name").value.trim().toLowerCase()));
   const ids = new Set(cards.map(c=>c.dataset.rid).filter(Boolean));   // a card matched by ID counts, even if its name is spelled differently
@@ -3124,6 +3177,7 @@ function addMissingRosterStudents(){
   ROSTER.forEach((s,i) => {
     const full = s.first + " " + s.last;
     if(ids.has(s.id) || have.has(full.toLowerCase())) return;
+    if(block && (s.block || "").toLowerCase() !== block) return;
     const card = addStudent(full, ""); card.querySelector(".pick").value = String(i); card.querySelector(".pick").onchange();
     added++;
   });

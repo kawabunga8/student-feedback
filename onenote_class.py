@@ -249,6 +249,9 @@ def open_section(page, base, student, section, signin):
     items = lambda: _frame(page).locator("[role=treeitem]")
     labels = lambda: _frame(page).evaluate("() => [...document.querySelectorAll('[role=treeitem]')].map(e => e.getAttribute('aria-label') || '')")
     is_group = lambda l: bool(re.search(r",\s*Section Group\b", l))
+    # A section's own entry, not a group and not a page: the page list's entries ("..., Page.") are treeitems too and follow
+    # the last student's group, so they must never be read as that student's open sections.
+    is_section = lambda l: bool(re.search(r",\s*Section\b(?!\s*Group)", l))
     def group_at():
         hits = [i for i, l in enumerate(labels()) if is_group(l) and _name_re(student, r",\s*Section Group").match(l)]
         return hits[0] if len(hits) == 1 else None
@@ -256,8 +259,8 @@ def open_section(page, base, student, section, signin):
         """Index of the section called `section` listed directly under the group at gi (other students' open groups don't count)."""
         ls = labels()
         for k in range(gi + 1, len(ls)):
-            if is_group(ls[k]):
-                return None
+            if not is_section(ls[k]):
+                return None                          # the next group, or the page list after the last group
             if _name_re(section, r",\s*Section\b").match(ls[k]):
                 return k
         return None
@@ -265,7 +268,7 @@ def open_section(page, base, student, section, signin):
     gi = gi[0] if gi is not None else None
     if gi is None:
         return None
-    if section_under(gi) is None and not (gi + 1 < len(labels()) and not is_group(labels()[gi + 1])):
+    if section_under(gi) is None and not (gi + 1 < len(labels()) and is_section(labels()[gi + 1])):
         items().nth(gi).click()                          # closed: open it (an open one would be shut by a click)
     si = _until(page, lambda: section_under(group_at()) if group_at() is not None else None, 15)
     if si is None:

@@ -19,12 +19,18 @@
   const useLabel = make('label', 'bg-redo'); useLabel.append(useBox, ' Use the Teams rubric as assessment criteria');
   const useHint = make('span', 'hint-inline');
   redo.after(useLabel, useHint);
+  // Optional: the model also judges each rubric criterion and quotes the work as evidence; the app keeps a level only if the
+  // quote is really in the work. Without it, the suggested level comes from counting answered prompts (never above Developing).
+  const aiBox = make('input'); aiBox.type = 'checkbox'; aiBox.id = 'ai-level';
+  const aiLabel = make('label', 'bg-redo'); aiLabel.append(aiBox, ' Suggest levels from the rubric, with evidence (slower)');
+  useHint.after(aiLabel);
   // The checkbox is only available when this assignment has a rubric that was read from Teams. The drafts then name each criterion,
   // describe evidence and give a next step; they never name or imply a level (that stays with you).
   const fa = () => window.feedbackAssignment;
   const syncUse = () => {
     const r = fa() && fa().rubric();
     useBox.disabled = !r;
+    aiBox.disabled = !r || !useBox.checked; if(aiBox.disabled) aiBox.checked = false;
     useBox.checked = !!(r && fa().useRubric());        // the saved record decides, so switching assignments switches this too
     useHint.textContent = r ? ' (' + r.criteria.map(c => c.name).join(', ') + '. Save the assignment so the app uses the saved rubric.)' : ' (no rubric has been read from Teams for this assignment)';
   };
@@ -53,11 +59,25 @@
   // only the instructions on the page = Emerging and a 'no submission' note; more than half answered = Developing; 90% =
   // Proficient; every prompt = Proficient+; every prompt at length = Extending. See SIGNAL_LEVEL in app.py.
   function applySignal(c, d) {
-    if(!d || !d.level) return;
+    if(!d) return;
+    showLevelEvidence(c, d);
+    if(!d.level) return;
     const l = c.querySelector('.level');
     if(l && !l.value && [...l.options].some(o => o.value === d.level)) { l.value = d.level; l.dispatchEvent(new Event('change', {bubbles: true})); }
     const n = c.querySelector('.nosub');
     if(n && !n.value.trim() && d.signal && d.signal.state === 'none') { n.value = 'No submission: the page holds only the assignment instructions (set by the app ' + new Date().toISOString().slice(0, 10) + '; check it before posting)'; n.dispatchEvent(new Event('input', {bubbles: true})); }
+  }
+  // Under the draft: where the suggested level came from, and for a rubric judgement each criterion's level and quoted evidence.
+  function showLevelEvidence(c, d) {
+    const res = c.querySelector('.result'); if(!res) return;
+    const old = res.querySelector('.level-evidence'); if(old) old.remove();
+    const crit = d.level_criteria || [];
+    if(!d.level && !crit.length) return;
+    const box = make('div', 'level-evidence hint');
+    box.append(make('div', '', d.level_from === 'rubric' ? 'Suggested level ' + d.level + ', from the rubric (check it):'
+      : d.level ? 'Suggested level ' + d.level + ', from counting answered prompts only (check it against the work).' : 'No level suggested.'));
+    for(const k of crit) box.append(make('div', '', '• ' + k.criterion + ': ' + k.level + (k.quote ? ' (“' + k.quote + '”)' : k.why ? ' (' + k.why + ')' : '')));
+    res.append(box);
   }
   window.applySignal = applySignal;
   window.insertDraft = insertDraft;                    // the Assessment-folder loader puts saved drafts on cards with this
@@ -80,7 +100,7 @@
     if(!items.length) { say(skipped ? 'Everyone with work already has feedback (tick "Redraft" to write them again).' : 'Paste some student work first.'); return; }
     btn.disabled = true;
     const r = await post('/api/jobs', {assignment: aid, basis: ws() ? ws().basisNow() : '', overwrite: redoBox.checked,
-      settings: {use_rubric: useBox.checked, model: $('#model').value, rubric, worksheet: $('#worksheet').value, doc: $('#doc').value, standards: stds, grade: $('#grade').value,
+      settings: {use_rubric: useBox.checked, ai_level: aiBox.checked, model: $('#model').value, rubric, worksheet: $('#worksheet').value, doc: $('#doc').value, standards: stds, grade: $('#grade').value,
                  term: $('#quarter').value ? (window.SCHOOL_YEAR || '') + ' ' + $('#quarter').value : '', length: $('#length').value, title: $('#atitle').value},
       items}).catch(e => ({error: e.message}));
     btn.disabled = false;

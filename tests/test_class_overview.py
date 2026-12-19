@@ -124,6 +124,13 @@ with sync_playwright() as p:
     check("E3 an open assignment with no saved course adds nobody", pg.evaluate("addMissingRosterStudents()") == 0)
     pg.evaluate("feedbackAssignment.courseValue = () => '3'")
     check("E4 the same course adds the missing student", pg.evaluate("addMissingRosterStudents()") == 1 and "Dee Fox" in names())
+    # A course with two blocks: Course Hub's class list has both, but each Teams class (block) has its own assignment.
+    pg.evaluate("""() => { ROSTER.forEach(s => s.block = 'B'); ROSTER.push({id:'R5',first:'Eve',last:'Gao',block:'C'},{id:'R6',first:'Fay',last:'Ho',block:'B'});
+      window._ti = feedbackAssignment.teamsInfo; feedbackAssignment.teamsInfo = () => ({className:'RCS - B - Test Course [2026-27]', title:'T'}); }""")
+    check("E5 only students in the assignment's own block are added", pg.evaluate("addMissingRosterStudents()") == 1 and "Fay Ho" in names() and "Eve Gao" not in names(), names())
+    pg.evaluate("feedbackAssignment.teamsInfo = () => ({className:'RCS - GT1 - Test Course [2026-27]', title:'T'})")
+    check("E6 a Teams class whose block isn't on the class list leaves nobody out", pg.evaluate("addMissingRosterStudents()") == 1 and "Eve Gao" in names())
+    pg.evaluate("feedbackAssignment.teamsInfo = window._ti")
     pg.evaluate("feedbackAssignment.courseValue = window._cv")
     check("D2 no page errors", not errs, errs)
     b.close()
